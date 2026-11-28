@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cinetv_background">#FF070B14</color>
+    <color name="cinetv_surface">#FF0E1726</color>
+    <color name="cinetv_primary">#FF00D1FF</color>
+    <color name="cinetv_on_background">#FFF8FAFC</color>
+</resources>

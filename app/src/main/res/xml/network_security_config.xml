@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permite transmisiones IPTV, listas M3U y enlaces HTTP sin cifrar junto con HTTPS -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,0 +1,414 @@
+<resources>
+    <string name="app_name">CineTV</string>
+    <string name="brand_subtitle">TV</string>
+
+    <!-- Etiquetas de pestañas de navegación -->
+    <string name="tab_movies">Películas</string>
+    <string name="tab_series">Series</string>
+    <string name="tab_live_tv">TV en Vivo</string>
+
+    <!-- Indicaciones de control remoto y accesibilidad -->
+    <string name="hint_dpad_navigate">Navegar</string>
+    <string name="hint_dpad_select">Seleccionar</string>
+    <string name="hint_dpad_return_nav">Volver a pestañas</string>
+    <string name="badge_live">EN VIVO</string>
+
+    <!-- Descripciones de contenido (TalkBack / Accesibilidad) -->
+    <string name="cd_brand_logo">Logotipo de CineTV</string>
+    <string name="cd_tab_movies_icon">Ícono de Películas</string>
+    <string name="cd_tab_series_icon">Ícono de Series</string>
+    <string name="cd_tab_live_tv_icon">Ícono de TV en Vivo</string>
+
+    <!-- Reproductor Media3 (Paso 3) -->
+    <string name="player_default_title">Reproduciendo en CineTV</string>
+    <string name="player_format_hls">HLS</string>
+    <string name="player_format_mp4">MP4</string>
+    <string name="player_format_stream">STREAM</string>
+    <string name="player_buffering">Cargando video…</string>
+    <string name="player_resume_question_minute">¿Reanudar desde el minuto %1$d?</string>
+    <string name="player_resume_question_under_minute">¿Reanudar desde el minuto 0 (%1$s)?</string>
+    <string name="player_resume_saved_position">Posición guardada: %1$s</string>
+    <string name="player_resume_saved_position_with_duration">Posición guardada: %1$s de %2$s</string>
+    <string name="player_resume_confirm">Reanudar</string>
+    <string name="player_resume_restart">Desde cero</string>
+    <string name="player_resume_dpad_hint">OK Reanudar • ◀ ▶ Cambiar opción • Atrás Salir</string>
+    <string name="player_controls_dpad_hint">◀ ▶ ±10 s • OK Pausa/Reproducir • Atrás Guardar y salir</string>
+    <string name="player_seek_backward_badge">-10 s</string>
+    <string name="player_seek_forward_badge">+10 s</string>
+    <string name="player_error_title">No se pudo reproducir el video</string>
+    <string name="player_error_generic">Verifica la conexión o intenta nuevamente.</string>
+    <string name="player_retry">Reintentar</string>
+    <string name="player_choose_another_source">Elegir otra fuente</string>
+    <string name="player_back">Volver</string>
+    <string name="player_progress_saved_label">Progreso sincronizado con Room</string>
+    <string name="player_resize_fit">Ajustar</string>
+    <string name="player_resize_fill">Rellenar</string>
+    <string name="player_resize_zoom">Recortar</string>
+    <string name="player_resize_fixed_width">Estirar</string>
+    <string name="player_resize_mode_indicator">Modo: %1$s</string>
+
+    <!-- Accesibilidad del reproductor -->
+    <string name="cd_player_back">Volver al inicio</string>
+    <string name="cd_player_rewind">Retroceder 10 segundos</string>
+    <string name="cd_player_forward">Adelantar 10 segundos</string>
+    <string name="cd_player_aspect_ratio">Ajuste de pantalla: %1$s</string>
+    <string name="cd_player_play">Reproducir</string>
+    <string name="cd_player_pause">Pausar</string>
+    <string name="cd_player_resume_icon">Ícono de reanudar reproducción</string>
+    <string name="cd_player_error_icon">Ícono de error de reproducción</string>
+
+    <!-- Configuración (Parte A) -->
+    <string name="cd_nav_settings">Abrir configuración</string>
+    <string name="cd_settings_back">Volver al inicio</string>
+    <string name="settings_title">Configuración</string>
+    <string name="settings_dpad_hint">▲ ▼ Navegar • OK Cambiar • Atrás Volver</string>
+    <string name="settings_dialog_hint">▲ ▼ Elegir • OK Confirmar • Atrás Cancelar</string>
+
+    <!-- Categorías de Configuración -->
+    <string name="settings_category_playback">Reproducción</string>
+    <string name="settings_category_subtitles_audio">Subtítulos y audio</string>
+    <string name="settings_category_addons">Gestión de Addons</string>
+    <string name="settings_category_iptv">Listas IPTV (M3U)</string>
+    <string name="settings_category_performance">Rendimiento</string>
+    <string name="settings_category_about">Acerca de CineTV</string>
+
+    <!-- Reproducción -->
+    <string name="settings_quality_title">Calidad preferida</string>
+    <string name="settings_quality_subtitle">Resolución objetivo para próximas fuentes de video</string>
+    <string name="settings_quality_auto">Auto</string>
+    <string name="settings_quality_1080p">1080p</string>
+    <string name="settings_quality_720p">720p</string>
+
+    <string name="settings_autoplay_next_title">Reproducir siguiente episodio automáticamente</string>
+    <string name="settings_autoplay_next_subtitle">Continúa con el siguiente capítulo al finalizar</string>
+
+    <string name="settings_resume_playback_title">Reanudar donde lo dejé</string>
+    <string name="settings_resume_playback_subtitle">Pregunta si deseas continuar desde tu último minuto guardado</string>
+
+    <!-- Subtítulos y audio -->
+    <string name="settings_subtitle_language_title">Idioma preferido de subtítulos</string>
+    <string name="settings_subtitle_language_subtitle">Idioma prioritario cuando existan pistas de texto</string>
+
+    <string name="settings_audio_language_title">Idioma preferido de audio</string>
+    <string name="settings_audio_language_subtitle">Pista de sonido seleccionada por defecto al iniciar</string>
+
+    <string name="settings_language_auto">Automático</string>
+    <string name="settings_language_es">Español</string>
+    <string name="settings_language_en">Inglés</string>
+    <string name="settings_language_pt">Portugués</string>
+
+    <string name="settings_subtitle_size_title">Tamaño de subtítulos</string>
+    <string name="settings_subtitle_size_subtitle">Escala del texto en pantalla durante la reproducción</string>
+    <string name="settings_size_small">Pequeño</string>
+    <string name="settings_size_medium">Medio</string>
+    <string name="settings_size_large">Grande</string>
+
+    <string name="settings_auto_subtitles_title">Activar subtítulos automáticamente</string>
+    <string name="settings_auto_subtitles_subtitle">Muestra subtítulos al iniciar el video si están disponibles</string>
+
+    <!-- Addons e IPTV (Parte B) -->
+    <string name="settings_addons_row_title">Fuentes y complementos</string>
+    <string name="settings_addons_row_subtitle">Añade, activa o elimina addons compatibles con el protocolo Stremio</string>
+    <string name="settings_addons_count_one">1 addon</string>
+    <string name="settings_addons_count_other">%1$d addons</string>
+
+    <string name="settings_iptv_row_title">Listas de canales M3U</string>
+    <string name="settings_iptv_row_subtitle">Agrega, edita o elimina tus listas de canales IPTV en formato M3U</string>
+    <string name="settings_iptv_count_one">1 lista</string>
+    <string name="settings_iptv_count_other">%1$d listas</string>
+
+    <!-- Subpantalla: Gestión de Addons -->
+    <string name="addons_screen_title">Gestión de Addons</string>
+    <string name="addons_dpad_hint">▲ ▼ ◀ ▶ Navegar • OK Activar • Atrás Configuración</string>
+    <string name="cd_subscreen_back">Volver a Configuración</string>
+    <string name="addons_form_title">Añadir addon (protocolo Stremio)</string>
+    <string name="addons_form_subtitle">Pega la URL del manifiesto (https:// o stremio://). Se validará antes de guardar.</string>
+    <string name="addons_url_label">URL del manifiesto del addon</string>
+    <string name="addons_url_placeholder">https://ejemplo.com/manifest.json o stremio://…</string>
+    <string name="addons_add_button">Añadir</string>
+    <string name="addons_validating_button">Validando…</string>
+    <string name="addons_list_header">Addons configurados (%1$d)</string>
+    <string name="addons_empty_title">Aún no tienes addons agregados</string>
+    <string name="addons_empty_subtitle">Pega la dirección de un manifiesto Stremio arriba y pulsa Añadir.</string>
+    <string name="addons_status_enabled">Activo</string>
+    <string name="addons_status_disabled">Inactivo</string>
+    <string name="addons_delete_button">Eliminar</string>
+    <string name="addons_added_feedback">Addon añadido: %1$s</string>
+    <string name="addons_deleted_feedback">Addon eliminado</string>
+    <string name="addons_delete_dialog_title">¿Eliminar addon?</string>
+    <string name="addons_delete_dialog_message">Se eliminará «%1$s» de tu lista de addons. Podrás volver a añadirlo más adelante.</string>
+    <string name="cd_addon_toggle">Activar o desactivar %1$s</string>
+    <string name="cd_addon_delete">Eliminar addon %1$s</string>
+
+    <!-- Subpantalla: Listas IPTV (M3U) -->
+    <string name="iptv_screen_title">Listas IPTV (M3U)</string>
+    <string name="iptv_dpad_hint">▲ ▼ ◀ ▶ Navegar • OK Activar • Atrás Configuración</string>
+    <string name="iptv_form_title_add">Añadir lista IPTV</string>
+    <string name="iptv_form_title_edit">Editando lista IPTV</string>
+    <string name="iptv_form_subtitle">Guarda el nombre y enlace http(s) de tu lista M3U para usarla en TV en Vivo.</string>
+    <string name="iptv_name_label">Nombre de la lista</string>
+    <string name="iptv_name_placeholder">Ej. Canales abiertos</string>
+    <string name="iptv_url_label">URL de la lista M3U</string>
+    <string name="iptv_url_placeholder">https://ejemplo.com/lista.m3u</string>
+    <string name="iptv_add_button">Añadir</string>
+    <string name="iptv_save_button">Guardar</string>
+    <string name="iptv_cancel_edit_button">Cancelar</string>
+    <string name="iptv_list_header">Listas guardadas (%1$d)</string>
+    <string name="iptv_empty_title">No hay listas IPTV guardadas</string>
+    <string name="iptv_empty_subtitle">Completa el nombre y la URL M3U arriba para añadir tu primera lista.</string>
+    <string name="iptv_edit_button">Editar</string>
+    <string name="iptv_delete_button">Eliminar</string>
+    <string name="iptv_added_feedback">Lista añadida: %1$s</string>
+    <string name="iptv_updated_feedback">Lista actualizada: %1$s</string>
+    <string name="iptv_deleted_feedback">Lista IPTV eliminada</string>
+    <string name="iptv_delete_dialog_title">¿Eliminar lista IPTV?</string>
+    <string name="iptv_delete_dialog_message">Se eliminará la lista «%1$s». Esta acción no afecta tus favoritos ni tu historial.</string>
+    <string name="cd_iptv_edit">Editar lista %1$s</string>
+    <string name="cd_iptv_delete">Eliminar lista %1$s</string>
+
+    <!-- Diálogo de confirmación común -->
+    <string name="dialog_cancel">Cancelar</string>
+    <string name="dialog_confirm_delete">Eliminar</string>
+    <string name="dialog_confirm_dpad_hint">◀ ▶ Cambiar opción • OK Confirmar • Atrás Cancelar</string>
+
+    <!-- Rendimiento -->
+    <string name="settings_clear_cache_title">Limpiar caché</string>
+    <string name="settings_clear_cache_subtitle">Borra archivos temporales y caché de imágenes sin tocar tus favoritos ni ajustes</string>
+    <string name="settings_clear_cache_action">Limpiar</string>
+    <string name="settings_clear_cache_working">Limpiando…</string>
+    <string name="settings_clear_cache_done">Caché limpiado correctamente</string>
+    <string name="settings_clear_cache_done_with_size">Caché limpiado (%1$s liberados)</string>
+    <string name="settings_clear_cache_empty">El caché ya estaba limpio</string>
+
+    <string name="settings_buffer_size_title">Tamaño de buffer</string>
+    <string name="settings_buffer_size_subtitle">Memoria reservada para evitar cortes en red lenta</string>
+    <string name="settings_buffer_size_overridden_subtitle">Modo ahorro activo: usando buffer Pequeño automáticamente</string>
+
+    <string name="settings_low_memory_title">Modo ahorro de memoria</string>
+    <string name="settings_low_memory_subtitle">Fuerza buffer Pequeño para dispositivos TV de 1 GB de RAM</string>
+
+    <!-- Acerca de y diagnóstico del dispositivo -->
+    <string name="settings_about_version_title">Versión de CineTV</string>
+    <string name="settings_about_version_subtitle">Optimizado para Android TV</string>
+    <string name="settings_about_diagnostics_title">Diagnóstico de pantalla y dispositivo</string>
+    <string name="settings_about_diag_resolution">Resolución (px)</string>
+    <string name="settings_about_diag_density">Densidad</string>
+    <string name="settings_about_diag_size_dp">Tamaño útil (dp)</string>
+    <string name="settings_about_diag_android">Android / API</string>
+    <string name="settings_about_diag_abis">ABIs soportadas</string>
+    <string name="settings_about_diag_ram">RAM total</string>
+    <string name="settings_about_diag_tv_mode">Detectado como TV</string>
+    <string name="settings_about_yes">Sí</string>
+    <string name="settings_about_no">No</string>
+
+    <!-- TV en Vivo (Paso 6A) -->
+    <string name="livetv_active_list_label">Lista activa</string>
+    <string name="livetv_switch_list_button">Cambiar lista</string>
+    <string name="livetv_refresh_button">Actualizar</string>
+    <string name="livetv_load_button">Cargar</string>
+    <string name="livetv_cancel_button">Cancelar</string>
+    <string name="livetv_retry_button">Reintentar</string>
+    <string name="livetv_dismiss_error">Cerrar</string>
+    <string name="livetv_loading_progress">Cargando canales… %1$d</string>
+    <string name="livetv_loading_starting">Conectando con la lista IPTV…</string>
+    <string name="livetv_loaded_success">Lista actualizada (%1$d canales)</string>
+    <string name="livetv_cancelled_feedback">Carga cancelada</string>
+    <string name="livetv_categories_header">Categorías</string>
+    <string name="livetv_channels_header">Canales</string>
+    <string name="livetv_channels_count_one">1 canal</string>
+    <string name="livetv_channels_count_other">%1$d canales</string>
+    <string name="livetv_empty_no_lists_title">No hay listas IPTV guardadas</string>
+    <string name="livetv_empty_no_lists_subtitle">Agrega tu lista M3U en Configuración &gt; Listas IPTV para ver canales en vivo.</string>
+    <string name="livetv_open_iptv_settings_button">Ir a Listas IPTV</string>
+    <string name="livetv_empty_not_loaded_title">Esta lista aún no se ha cargado</string>
+    <string name="livetv_empty_not_loaded_subtitle">Descarga los canales de «%1$s» para explorar por categoría y reproducir en directo.</string>
+    <string name="livetv_switch_dialog_title">Seleccionar lista IPTV</string>
+    <string name="livetv_switch_dialog_hint">▲ ▼ Elegir • OK Seleccionar • Atrás Cancelar</string>
+    <string name="livetv_dpad_hint">◀ ▶ Cambiar panel • ▲ ▼ Navegar • OK Reproducir • Atrás Pestañas</string>
+    <string name="cd_livetv_channel_logo">Logo de %1$s</string>
+    <string name="cd_livetv_switch_list">Cambiar lista IPTV activa</string>
+    <string name="cd_livetv_refresh">Actualizar lista IPTV</string>
+
+    <!-- Reproductor en Vivo y Zapping (Paso 6A) -->
+    <string name="player_format_mpegts">TS</string>
+    <string name="player_live_channel_position">Canal %1$d de %2$d</string>
+    <string name="player_live_zapping_hint">▲ ▼ Cambiar canal</string>
+    <string name="player_live_controls_dpad_hint">▲ ▼ Cambiar canal • OK Pausa/Reproducir • Atrás Volver</string>
+    <string name="player_live_error_title">No se pudo reproducir el canal</string>
+    <string name="player_live_error_generic">No se pudo conectar con este canal. Intenta de nuevo o cambia de canal.</string>
+    <string name="player_live_error_hint">▲ ▼ Cambiar a otro canal • OK Reintentar • Atrás Volver</string>
+    <string name="player_live_next_channel">Siguiente canal</string>
+    <string name="player_live_prev_channel">Canal anterior</string>
+    <string name="cd_player_prev_channel">Canal anterior</string>
+    <string name="cd_player_next_channel">Siguiente canal</string>
+
+    <!-- Ajustes de TV en Vivo (Paso 6B) -->
+    <string name="settings_category_livetv">TV en Vivo</string>
+    <string name="settings_livetv_default_list_title">Lista por defecto</string>
+    <string name="settings_livetv_default_list_subtitle">Lista IPTV que se abrirá automáticamente en la pestaña TV en Vivo</string>
+    <string name="settings_livetv_default_list_none">Sin listas</string>
+    <string name="settings_livetv_default_list_empty_message">Agrega primero una lista M3U en Listas IPTV (M3U) para seleccionarla aquí.</string>
+
+    <string name="settings_livetv_autoupdate_title">Actualización automática de listas</string>
+    <string name="settings_livetv_autoupdate_subtitle">Actualiza la lista activa al abrir la app o TV en Vivo sin usar servicios en segundo plano</string>
+    <string name="settings_livetv_autoupdate_disabled">Desactivada</string>
+    <string name="settings_livetv_autoupdate_12h">Al abrir la app (cada 12 h)</string>
+    <string name="settings_livetv_autoupdate_24h">Al abrir la app (cada 24 h)</string>
+    <string name="settings_livetv_autoupdate_7d">Cada 7 días</string>
+
+    <string name="settings_livetv_hidden_categories_title">Ocultar categorías</string>
+    <string name="settings_livetv_hidden_categories_subtitle">Elige qué categorías de la lista por defecto se muestran en TV en Vivo y zapping</string>
+    <string name="settings_livetv_hidden_categories_all_visible">Todas visibles</string>
+    <string name="settings_livetv_hidden_categories_one">1 oculta</string>
+    <string name="settings_livetv_hidden_categories_other">%1$d ocultas</string>
+    <string name="settings_livetv_hidden_categories_no_list">Sin lista</string>
+
+    <string name="settings_livetv_epg_title">URL de la guía (EPG)</string>
+    <string name="settings_livetv_epg_subtitle">Dirección XMLTV para la programación. Se usará en una próxima versión.</string>
+    <string name="settings_livetv_epg_not_set">Sin configurar</string>
+    <string name="settings_livetv_epg_dialog_title">URL de la guía (EPG)</string>
+    <string name="settings_livetv_epg_dialog_note">Guarda el enlace XMLTV (http:// o https://). Se usará en una próxima versión.</string>
+    <string name="settings_livetv_epg_label">URL XMLTV de la guía</string>
+    <string name="settings_livetv_epg_placeholder">https://ejemplo.com/guia.xml</string>
+    <string name="settings_livetv_epg_save">Guardar</string>
+    <string name="settings_livetv_epg_clear">Borrar</string>
+    <string name="settings_livetv_epg_saved_feedback">URL de guía EPG guardada</string>
+    <string name="settings_livetv_epg_cleared_feedback">URL de guía EPG borrada</string>
+    <string name="settings_livetv_epg_dialog_hint">▼ Botones • OK Confirmar • Atrás Cancelar</string>
+
+    <!-- Subpantalla: Ocultar categorías -->
+    <string name="hidden_categories_screen_title">Ocultar categorías</string>
+    <string name="hidden_categories_dpad_hint">▲ ▼ Navegar • OK Mostrar/Ocultar • Atrás Configuración</string>
+    <string name="hidden_categories_list_label">Lista por defecto: %1$s</string>
+    <string name="hidden_categories_summary_all_visible">Todas las categorías están visibles (%1$d)</string>
+    <string name="hidden_categories_summary_some_hidden">%1$d de %2$d categorías visibles (%3$d ocultas)</string>
+    <string name="hidden_categories_show_all_button">Mostrar todas</string>
+    <string name="hidden_categories_status_visible">%1$s • Visible</string>
+    <string name="hidden_categories_status_hidden">%1$s • Oculta</string>
+    <string name="hidden_categories_empty_no_list_title">No hay listas IPTV guardadas</string>
+    <string name="hidden_categories_empty_no_list_subtitle">Agrega una lista en Listas IPTV (M3U) para administrar sus categorías.</string>
+    <string name="hidden_categories_empty_no_channels_title">Esta lista aún no tiene categorías cargadas</string>
+    <string name="hidden_categories_empty_no_channels_subtitle">Abre la pestaña TV en Vivo y actualiza «%1$s» para cargar sus categorías.</string>
+
+    <!-- TV en Vivo: última actualización y categorías ocultas (Paso 6B) -->
+    <string name="livetv_last_updated_value">Actualizada: %1$s</string>
+    <string name="livetv_last_updated_never">Sin actualizar</string>
+    <string name="livetv_all_categories_hidden_title">Todas las categorías están ocultas</string>
+    <string name="livetv_all_categories_hidden_subtitle">Vuelve a activar al menos una categoría para ver los canales de «%1$s».</string>
+    <string name="livetv_show_all_categories_button">Mostrar todas las categorías</string>
+
+    <!-- Streaming de torrents (Paso 7A) -->
+    <string name="player_format_torrent">TORRENT</string>
+    <string name="settings_play_magnet_title">Reproducir magnet</string>
+    <string name="settings_play_magnet_subtitle">Pega un enlace magnet o URL .torrent para reproducirlo directamente</string>
+    <string name="settings_play_magnet_action">Abrir</string>
+    <string name="settings_play_magnet_dialog_title">Reproducir magnet o .torrent</string>
+    <string name="settings_play_magnet_dialog_note">Ingresa un enlace magnet:?xt=urn:btih:… o una dirección http(s) a un archivo .torrent.</string>
+    <string name="settings_play_magnet_label">Enlace magnet o URL .torrent</string>
+    <string name="settings_play_magnet_placeholder">magnet:?xt=urn:btih:… o https://ejemplo.com/video.torrent</string>
+    <string name="settings_play_magnet_play">Reproducir</string>
+    <string name="settings_play_magnet_dialog_hint">▼ Botones • OK Reproducir • Atrás Cancelar</string>
+
+    <string name="torrent_status_checking">Verificando recursos del dispositivo…</string>
+    <string name="torrent_status_searching_peers">Buscando pares…</string>
+    <string name="torrent_status_downloading_to_play">Descargando para reproducir…</string>
+    <string name="torrent_status_seeking_pieces">Descargando piezas para continuar…</string>
+    <string name="torrent_stats_peers">Pares: %1$d</string>
+    <string name="torrent_stats_speed">Velocidad: %1$s</string>
+    <string name="torrent_stats_buffer">Buffer: %1$d%%</string>
+    <string name="torrent_overlay_back_hint">Pulsa Atrás para cancelar y liberar archivos temporales</string>
+    <string name="torrent_hud_telemetry">%1$d pares • %2$s</string>
+
+    <string name="torrent_file_picker_title">Seleccionar video del torrent</string>
+    <string name="torrent_file_picker_subtitle">Este torrent contiene varios archivos de video. Elige cuál deseas reproducir.</string>
+    <string name="torrent_file_picker_hint">▲ ▼ Elegir video • OK Reproducir • Atrás Cancelar</string>
+    <string name="cd_torrent_status_icon">Estado de descarga torrent</string>
+    <string name="cd_torrent_video_file">Archivo de video del torrent</string>
+
+    <!-- Catálogo de Películas y Series + Pantalla de Detalle (Paso 7A) -->
+    <string name="catalog_category_popular">Populares</string>
+    <string name="catalog_category_button_label">Categoría: %1$s</string>
+    <string name="catalog_search_button">Buscar</string>
+    <string name="catalog_search_clear_button">Limpiar</string>
+    <string name="catalog_search_results_label">Búsqueda: «%1$s»</string>
+    <string name="catalog_items_count_one">1 título</string>
+    <string name="catalog_items_count_other">%1$d títulos</string>
+    <string name="catalog_loading_initial">Cargando catálogo…</string>
+    <string name="catalog_loading_more">Cargando más títulos…</string>
+    <string name="catalog_retry_button">Reintentar</string>
+    <string name="catalog_back_to_popular_button">Ver populares</string>
+    <string name="catalog_error_title">No se pudo cargar el catálogo</string>
+    <string name="catalog_empty_title">No encontramos títulos</string>
+    <string name="catalog_empty_subtitle">No hay resultados disponibles en esta categoría por el momento.</string>
+    <string name="catalog_empty_search_subtitle">No hay coincidencias para «%1$s». Prueba con otro título.</string>
+    <string name="catalog_cap_reached_notice">Mostrando los primeros %1$d títulos. Filtra por género o usa el buscador para encontrar más.</string>
+    <string name="catalog_end_of_list_notice">Has llegado al final del catálogo.</string>
+    <string name="catalog_pagination_error">No se pudieron cargar más resultados.</string>
+    <string name="catalog_dpad_hint">▲ ▼ ◀ ▶ Explorar • OK Ver detalle • Atrás Pestañas</string>
+
+    <string name="catalog_genre_dialog_title">Elegir categoría</string>
+    <string name="catalog_genre_dialog_hint">▲ ▼ Elegir • OK Aplicar • Atrás Cancelar</string>
+
+    <string name="catalog_search_dialog_title_movies">Buscar películas</string>
+    <string name="catalog_search_dialog_title_series">Buscar series</string>
+    <string name="catalog_search_dialog_subtitle">Escribe el título o palabra clave para buscar en el catálogo.</string>
+    <string name="catalog_search_input_label">Título a buscar</string>
+    <string name="catalog_search_input_placeholder">Ej. Matrix, Breaking Bad…</string>
+    <string name="catalog_search_empty_error">Escribe al menos una palabra para buscar.</string>
+    <string name="catalog_search_dialog_hint">▼ Botones • OK Buscar • Atrás Cancelar</string>
+
+    <string name="detail_back_button">Volver</string>
+    <string name="detail_play_button">Reproducir</string>
+    <string name="detail_favorite_add">Favorito</string>
+    <string name="detail_favorite_remove">En favoritos</string>
+    <string name="detail_favorite_added_feedback">Añadido a favoritos</string>
+    <string name="detail_favorite_removed_feedback">Eliminado de favoritos</string>
+    <string name="detail_no_episodes_to_play">Aún no hay episodios disponibles para reproducir</string>
+    <string name="detail_type_movie">Película</string>
+    <string name="detail_type_series">Serie</string>
+    <string name="detail_rating_badge">IMDb %1$s</string>
+    <string name="detail_synopsis_header">Sinopsis</string>
+    <string name="detail_synopsis_missing">Sin sinopsis disponible por el momento.</string>
+    <string name="detail_loading_meta">Cargando información completa…</string>
+    <string name="detail_seasons_header">Temporadas y episodios</string>
+    <string name="detail_season_chip">Temp. %1$d</string>
+    <string name="detail_season_specials">Especiales</string>
+    <string name="detail_episode_badge">E%1$02d</string>
+    <string name="detail_episodes_empty">No hay episodios registrados para esta temporada.</string>
+    <string name="detail_no_seasons">Aún no hay episodios disponibles para esta serie.</string>
+    <string name="detail_dpad_hint">◀ ▶ Botones • ▼ Temporadas y episodios • OK Seleccionar • Atrás Catálogo</string>
+
+    <string name="cd_catalog_poster">Póster de %1$s</string>
+    <string name="cd_catalog_category_selector">Cambiar categoría o género</string>
+    <string name="cd_catalog_search">Abrir buscador del catálogo</string>
+    <string name="cd_catalog_clear_search">Limpiar búsqueda activa</string>
+    <string name="cd_detail_back">Volver al catálogo</string>
+    <string name="cd_detail_backdrop">Fondo de %1$s</string>
+    <string name="cd_detail_favorite">Alternar favorito para %1$s</string>
+    <string name="cd_detail_play">Reproducir %1$s</string>
+
+    <!-- Selector de fuentes de addons (Paso 7B) -->
+    <string name="sources_screen_title">Fuentes disponibles</string>
+    <string name="sources_retry_button">Reintentar</string>
+    <string name="sources_back_button">Volver</string>
+    <string name="sources_dpad_hint">▲ ▼ Elegir fuente • OK Reproducir • Atrás Volver</string>
+    <string name="sources_tag_direct">Directo</string>
+    <string name="sources_tag_torrent">Torrent</string>
+    <string name="sources_quality_other">Otros</string>
+    <string name="sources_addon_loading">cargando…</string>
+    <string name="sources_addon_count_one">1 fuente</string>
+    <string name="sources_addon_count_other">%1$d fuentes</string>
+    <string name="sources_addon_empty">sin resultados</string>
+    <string name="sources_addon_error">error</string>
+    <string name="sources_searching_label">Buscando fuentes en tus addons activos…</string>
+    <string name="sources_torrent_next_step_banner">Los torrents se habilitan en el siguiente paso</string>
+    <string name="sources_no_addons_title">No hay addons activos con fuentes</string>
+    <string name="sources_no_addons_subtitle">Activa o agrega un addon compatible con streams en Configuración &gt; Gestión de Addons para ver enlaces disponibles.</string>
+    <string name="sources_open_addons_button">Ir a Gestión de Addons</string>
+    <string name="sources_empty_results_title">No se encontraron fuentes</string>
+    <string name="sources_empty_results_subtitle">Todos los addons respondieron sin fuentes disponibles para este título. Puedes reintentar o revisar tus addons.</string>
+    <string name="sources_seeders_label">👤 %1$d</string>
+    <string name="sources_untitled_fallback">Fuente sin título</string>
+    <string name="cd_sources_back">Volver al detalle</string>
+    <string name="cd_sources_retry">Reintentar búsqueda de fuentes</string>
+</resources>

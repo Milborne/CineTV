@@ -1,0 +1,6 @@
+{
+  "name": "CineTV",
+  "description": "Esqueleto ligero de aplicación de streaming para Android TV con navegación por D-Pad y mouse, optimizada para dispositivos de 1 GB de RAM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
