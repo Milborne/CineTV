@@ -313,6 +313,7 @@
     <string name="torrent_status_checking">Verificando recursos del dispositivo…</string>
     <string name="torrent_status_searching_peers">Buscando pares…</string>
     <string name="torrent_status_downloading_to_play">Descargando para reproducir…</string>
+    <string name="torrent_status_downloading_compact">Descargando…</string>
     <string name="torrent_status_seeking_pieces">Descargando piezas para continuar…</string>
     <string name="torrent_stats_peers">Pares: %1$d</string>
     <string name="torrent_stats_speed">Velocidad: %1$s</string>
@@ -553,4 +554,10 @@
     <string name="torrent_slow_download_keep_waiting">Seguir esperando</string>
     <string name="torrent_slow_download_choose_source">Elegir otra fuente</string>
     <string name="player_trying_fallback_decoder">Probando decodificador alternativo…</string>
+
+    <string name="sources_incompatible_dialog_title">Formato posiblemente incompatible</string>
+    <string name="sources_incompatible_dialog_recommendation">Si falla la reproducción o ves pantalla negra, vuelve atrás y elige una fuente 1080p o H.264 (8-bit).</string>
+    <string name="sources_incompatible_dialog_choose_other">Elegir otra fuente</string>
+    <string name="sources_incompatible_dialog_try_anyway">Intentar de todas formas</string>
+    <string name="cd_sources_incompatible_warning">Advertencia de compatibilidad de video</string>
 </resources>

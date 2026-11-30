@@ -449,7 +449,8 @@ fun TorrentStatusOverlay(
 }
 
 /**
- * Indicador compacto no bloqueante mostrado al hacer seek fuera del rango descargado.
+ * Píldora compacta y no intrusiva mostrada en la esquina superior derecha mientras se descargan
+ * piezas futuras o tras un salto en la reproducción de un torrent.
  */
 @Composable
 fun TorrentSeekingOverlay(
@@ -461,33 +462,46 @@ fun TorrentSeekingOverlay(
     val formattedSpeed = remember(downloadRateBytesPerSec) {
         TorrentErrorMapper.formatSpeedBytesPerSec(downloadRateBytesPerSec)
     }
+    val pillShape = RoundedCornerShape(999.dp)
 
-    Column(
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.90f))
-            .border(1.5.dp, extendedColors.focusRing.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 24.dp, vertical = 18.dp)
+            .clip(pillShape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), pillShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("torrent_seeking_overlay"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CircularProgressIndicator(
             color = MaterialTheme.colorScheme.primary,
             trackColor = extendedColors.divider,
-            strokeWidth = 3.dp,
-            modifier = Modifier.size(32.dp),
+            strokeWidth = 2.dp,
+            modifier = Modifier
+                .size(14.dp)
+                .testTag("torrent_seeking_spinner"),
         )
         Text(
-            text = stringResource(R.string.torrent_status_downloading_to_play),
-            style = MaterialTheme.typography.bodyMedium,
+            text = stringResource(R.string.torrent_status_downloading_compact),
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Text(
+            text = "•",
+            style = MaterialTheme.typography.labelSmall,
+            color = extendedColors.mutedText,
+            maxLines = 1,
         )
         Text(
             text = stringResource(R.string.torrent_hud_telemetry, peers, formattedSpeed),
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

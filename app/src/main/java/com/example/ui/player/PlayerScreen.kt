@@ -6,6 +6,8 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +16,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -608,10 +611,21 @@ private fun PlayerSessionScreen(
                 )
 
                 val failingDecoder = errorInfo.failingDecoderName
+                val is4kStream = snap.videoWidth >= 3000 || snap.videoHeight >= 1800
+                val is10BitStream = snap.bitDepth >= 10 ||
+                    snap.videoCodecs?.lowercase()?.let {
+                        it.startsWith("hvc1.2") || it.startsWith("hev1.2")
+                    } == true
                 val shouldTryFallback = errorInfo.canTryFallbackDecoder &&
                     failingDecoder != null &&
                     excludedVideoDecoders.size < MAX_DECODER_FALLBACK_ATTEMPTS &&
-                    excludedVideoDecoders.none { it.equals(failingDecoder, ignoreCase = true) }
+                    excludedVideoDecoders.none { it.equals(failingDecoder, ignoreCase = true) } &&
+                    DeviceVideoCapabilitiesProvider.hasViableAlternativeVideoDecoder(
+                        mimeType = snap.videoMimeType,
+                        excludedDecoderNames = excludedVideoDecoders + failingDecoder,
+                        is4k = is4kStream,
+                        is10Bit = is10BitStream,
+                    )
 
                 if (shouldTryFallback) {
                     val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1007,20 +1021,47 @@ private fun PlayerSessionScreen(
                 .tvOverscanSafePadding(isTelevision)
                 .testTag("player_hud_safe_area"),
         ) {
-            // Indicador de carga mientras hace buffering sin modal bloqueante
+            // Indicador genérico centrado solo cuando no hay descarga de piezas torrent activa
             val isReadyTorrent = torrentState.status == TorrentEngineStatus.READY
-            if (!isBlockingOverlay) {
-                if (isReadyTorrent && torrentState.isSeekingBuffer) {
+            val showCompactTorrentDownloading =
+                !isBlockingOverlay && isReadyTorrent && torrentState.isSeekingBuffer
+            if (!isBlockingOverlay && !showCompactTorrentDownloading && uiState.isBuffering) {
+                BufferingOverlay(
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            // Pila HUD superior derecha compartida (descarga torrent compacta + audio incompatible).
+            // Se desplaza debajo de la barra superior cuando los controles están visibles.
+            val topRightHudTopPadding by animateDpAsState(
+                targetValue = if (controlsVisible && !isBlockingOverlay) 90.dp else 14.dp,
+                animationSpec = tween(durationMillis = 160),
+                label = "topRightHudTopPadding",
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = topRightHudTopPadding, end = 24.dp)
+                    .testTag("player_top_right_hud"),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AnimatedVisibility(
+                    visible = showCompactTorrentDownloading,
+                    enter = fadeIn(animationSpec = tween(150)),
+                    exit = fadeOut(animationSpec = tween(220)),
+                ) {
                     TorrentSeekingOverlay(
                         peers = torrentState.peers,
                         downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                } else if (uiState.isBuffering) {
-                    BufferingOverlay(
-                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
+
+                // Aviso compacto no bloqueante si ninguna pista de audio puede decodificarse
+                AudioIncompatibleBadge(
+                    visible = uiState.isAudioIncompatible && !isBlockingOverlay && uiState.errorMessage == null,
+                )
             }
 
             // Banner breve de zapping en vivo (nombre del canal + número en categoría, se oculta tras ~3 s)
@@ -1060,14 +1101,6 @@ private fun PlayerSessionScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 84.dp),
-            )
-
-            // Aviso compacto no bloqueante si ninguna pista de audio puede decodificarse
-            AudioIncompatibleBadge(
-                visible = uiState.isAudioIncompatible && !isBlockingOverlay && uiState.errorMessage == null,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 78.dp, end = 24.dp),
             )
 
             // Píldora breve mientras se intenta un decodificador de video alternativo sin perder el buffer

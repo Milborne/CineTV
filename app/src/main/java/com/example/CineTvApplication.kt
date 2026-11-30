@@ -7,6 +7,7 @@ import com.example.data.catalog.CinemetaCatalogProvider
 import com.example.data.diagnostics.BreadcrumbLogger
 import com.example.data.diagnostics.CrashDiagnosticsReporter
 import com.example.data.local.AppDatabase
+import com.example.data.player.DeviceVideoCapabilitiesProvider
 import com.example.data.repository.LiveTvRepository
 import com.example.data.repository.MediaRepository
 import com.example.data.repository.SourcesRepository
@@ -94,8 +95,19 @@ class CineTvApplication : Application() {
         CrashDiagnosticsReporter.installUncaughtExceptionHandler(this)
         CrashDiagnosticsReporter.captureHistoricalExitReasons(this)
 
-        // Limpieza ligera en frío respetando la preferencia de caché de torrents.
+        // Limpieza ligera en frío respetando la preferencia de caché de torrents y carga de fallos de códec.
         applicationScope.launch {
+            runCatching {
+                val persistedFailures = settingsRepository.getRuntimeVideoFailureKeys()
+                DeviceVideoCapabilitiesProvider.initializePersistence(
+                    initialKeys = persistedFailures,
+                    writer = { updatedKeys ->
+                        applicationScope.launch {
+                            runCatching { settingsRepository.setRuntimeVideoFailureKeys(updatedKeys) }
+                        }
+                    },
+                )
+            }
             runCatching {
                 val settings = settingsRepository.getCurrentSettings()
                 if (settings.torrentDeleteOnExit) {

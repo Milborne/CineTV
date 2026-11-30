@@ -107,6 +107,7 @@ fun StreamSourcesScreen(
     val isTelevision = rememberIsTelevisionDevice()
     var showWifiOnlyDialog by remember { mutableStateOf(false) }
     var showAddonPickerDialog by remember { mutableStateOf(false) }
+    var pendingIncompatibleSource by remember { mutableStateOf<StreamSource?>(null) }
 
     // Sondea la disponibilidad nativa de libtorrent4j fuera del hilo principal sin bloquear ni crashear.
     val torrentNativeStatus by produceState<TorrentNativeStatus>(
@@ -136,6 +137,26 @@ fun StreamSourcesScreen(
     var isSourceListFocused by remember(target.cacheKey()) { mutableStateOf(false) }
     var hasFocusedFirstSource by remember(target.cacheKey()) { mutableStateOf(false) }
 
+    fun launchSource(source: StreamSource) {
+        when (val kind = source.kind) {
+            is StreamSourceKind.DirectUrl -> {
+                focusedSourceId = source.id
+                onPlayDirectSource(source, kind)
+            }
+
+            is StreamSourceKind.Torrent -> {
+                focusedSourceId = source.id
+                if (uiState.torrentWifiOnly &&
+                    !TorrentPreflightChecker.isWifiOrEthernetAvailable(context)
+                ) {
+                    showWifiOnlyDialog = true
+                } else {
+                    onPlayTorrentSource(source, kind)
+                }
+            }
+        }
+    }
+
     // Al regresar desde Gestión de Addons, refrescar fuentes contra los addons actualizados.
     var lastHandledRefreshTick by remember(target.cacheKey()) { mutableStateOf(refreshTick) }
     LaunchedEffect(refreshTick) {
@@ -159,8 +180,11 @@ fun StreamSourcesScreen(
         uiState.allAddonsExcluded,
         showAddonPickerDialog,
         showWifiOnlyDialog,
+        pendingIncompatibleSource,
     ) {
-        if (showAddonPickerDialog || showWifiOnlyDialog) return@LaunchedEffect
+        if (showAddonPickerDialog || showWifiOnlyDialog || pendingIncompatibleSource != null) {
+            return@LaunchedEffect
+        }
 
         if (returnFocusSourceId != null) {
             val targetIndex = sourceIds.indexOf(returnFocusSourceId)
@@ -203,8 +227,9 @@ fun StreamSourcesScreen(
         }
     }
 
-    LaunchedEffect(showWifiOnlyDialog, showAddonPickerDialog) {
-        if (!showWifiOnlyDialog && !showAddonPickerDialog && isSourceListFocused && focusedSourceId != null) {
+    val hasActiveDialog = showWifiOnlyDialog || showAddonPickerDialog || pendingIncompatibleSource != null
+    LaunchedEffect(hasActiveDialog) {
+        if (!hasActiveDialog && isSourceListFocused && focusedSourceId != null) {
             withFrameNanos { }
             val requester = rowFocusRequesters[focusedSourceId]
             if (requester != null) {
@@ -213,7 +238,7 @@ fun StreamSourcesScreen(
         }
     }
 
-    BackHandler(enabled = !showWifiOnlyDialog && !showAddonPickerDialog, onBack = onBack)
+    BackHandler(enabled = !hasActiveDialog, onBack = onBack)
 
     val showAddonFilterStrip = uiState.addonStatuses.isNotEmpty()
     val showLanguageFilterStrip = uiState.availableLanguages.isNotEmpty()
@@ -390,22 +415,11 @@ fun StreamSourcesScreen(
                                         },
                                         onClick = {
                                             if (isTorrentDisabled) return@StreamSourceRow
-                                            when (val kind = source.kind) {
-                                                is StreamSourceKind.DirectUrl -> {
-                                                    focusedSourceId = source.id
-                                                    onPlayDirectSource(source, kind)
-                                                }
-
-                                                is StreamSourceKind.Torrent -> {
-                                                    focusedSourceId = source.id
-                                                    if (uiState.torrentWifiOnly &&
-                                                        !TorrentPreflightChecker.isWifiOrEthernetAvailable(context)
-                                                    ) {
-                                                        showWifiOnlyDialog = true
-                                                    } else {
-                                                        onPlayTorrentSource(source, kind)
-                                                    }
-                                                }
+                                            focusedSourceId = source.id
+                                            if (source.isLikelyIncompatible) {
+                                                pendingIncompatibleSource = source
+                                            } else {
+                                                launchSource(source)
                                             }
                                         },
                                     )
@@ -543,6 +557,18 @@ fun StreamSourcesScreen(
         if (showWifiOnlyDialog) {
             TorrentWifiOnlyDialog(
                 onDismiss = { showWifiOnlyDialog = false },
+            )
+        }
+
+        val incompatibleCandidate = pendingIncompatibleSource
+        if (incompatibleCandidate != null) {
+            IncompatibleSourceWarningDialog(
+                source = incompatibleCandidate,
+                onChooseAnotherSource = { pendingIncompatibleSource = null },
+                onTryAnyway = {
+                    pendingIncompatibleSource = null
+                    launchSource(incompatibleCandidate)
+                },
             )
         }
     }

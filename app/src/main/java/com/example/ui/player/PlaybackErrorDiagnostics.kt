@@ -408,6 +408,20 @@ object PlaybackErrorMapper {
         val unrecognizedCause = findCause<UnrecognizedInputFormatException>(error)
         val eofCause = findCause<EOFException>(error)
 
+        val is4kVideo = mergedDiagnostics.videoWidth >= 3000 || mergedDiagnostics.videoHeight >= 1800
+        val isHevc10Bit = mergedDiagnostics.videoMimeType.equals(MimeTypes.VIDEO_H265, ignoreCase = true) &&
+            (mergedDiagnostics.bitDepth >= 10 ||
+                mergedDiagnostics.videoCodecs?.lowercase(Locale.ROOT)?.let {
+                    it.startsWith("hvc1.2") || it.startsWith("hev1.2")
+                } == true)
+        val isSoftwareDecoderFailure = !failingDecoderName.isNullOrBlank() &&
+            DeviceVideoCapabilitiesProvider.isSoftwareName(failingDecoderName)
+        val hevc10HintSuffix = if (isHevc10Bit || is4kVideo) {
+            " Prueba una fuente 1080p o H.264 (8-bit)."
+        } else {
+            ""
+        }
+
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> {
                 val msg = when {
@@ -419,7 +433,7 @@ object PlaybackErrorMapper {
                         mergedDiagnostics.isDolbyVisionProfile5 ->
                         "Tu dispositivo no puede decodificar Dolby Vision (sin capa base HEVC compatible)."
                     codecShort != null ->
-                        "Tu dispositivo no puede decodificar este video ($codecShort)."
+                        "Tu dispositivo no puede decodificar este video ($codecShort).$hevc10HintSuffix"
                     else ->
                         "Tu dispositivo no puede decodificar este formato de video."
                 }
@@ -441,11 +455,11 @@ object PlaybackErrorMapper {
                     isAudioFailure && audioCodecShort != null ->
                         "El formato de audio supera las capacidades de este dispositivo ($audioCodecShort)."
                     resLabel != null && codecShort != null ->
-                        "Resolución demasiado alta para este dispositivo ($resLabel • $codecShort)."
+                        "Resolución demasiado alta para este dispositivo ($resLabel • $codecShort).$hevc10HintSuffix"
                     resLabel != null ->
-                        "Resolución demasiado alta para este dispositivo ($resLabel)."
+                        "Resolución demasiado alta para este dispositivo ($resLabel).$hevc10HintSuffix"
                     codecShort != null ->
-                        "Perfil de video demasiado exigente para este dispositivo ($codecShort)."
+                        "Perfil de video demasiado exigente para este dispositivo ($codecShort).$hevc10HintSuffix"
                     else ->
                         "Resolución demasiado alta para este dispositivo."
                 }
@@ -470,7 +484,7 @@ object PlaybackErrorMapper {
                         mergedDiagnostics.isDolbyVisionProfile5 ->
                         "Tu dispositivo no puede decodificar Dolby Vision (sin capa base HEVC)."
                     codecShort != null ->
-                        "Tu dispositivo no puede decodificar este video ($codecShort)."
+                        "Tu dispositivo no puede decodificar este video ($codecShort).$hevc10HintSuffix"
                     else ->
                         "No se pudo iniciar el decodificador de video en este dispositivo."
                 }
@@ -492,7 +506,7 @@ object PlaybackErrorMapper {
                     isAudioFailure && audioCodecShort != null ->
                         "No hay decodificador de audio disponible en este dispositivo para $audioCodecShort."
                     codecShort != null ->
-                        "No hay decodificador disponible en este dispositivo para $codecShort."
+                        "No hay decodificador disponible en este dispositivo para $codecShort.$hevc10HintSuffix"
                     else ->
                         "No se encontró un decodificador compatible en este dispositivo."
                 }
@@ -515,8 +529,10 @@ object PlaybackErrorMapper {
                         "El decodificador de audio falló al reproducir la pista ($audioCodecShort)."
                     isAudioFailure ->
                         "El decodificador de audio falló al reproducir este video."
+                    isHevc10Bit && is4kVideo && isSoftwareDecoderFailure ->
+                        "Este dispositivo no tiene decodificador por hardware capaz de reproducir 4K HEVC 10-bit. Prueba una fuente 1080p o H.264 (8-bit)."
                     codecShort != null ->
-                        "El decodificador del dispositivo falló al reproducir este video ($codecShort)."
+                        "El decodificador del dispositivo falló al reproducir este video ($codecShort).$hevc10HintSuffix"
                     else ->
                         "El decodificador del dispositivo falló al reproducir este video."
                 }

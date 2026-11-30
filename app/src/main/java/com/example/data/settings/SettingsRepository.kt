@@ -143,6 +143,28 @@ class SettingsRepository(
         }
     }
 
+    suspend fun getRuntimeVideoFailureKeys(): Set<String> =
+        dataStore.data
+            .catch { exception ->
+                if (exception is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw exception
+                }
+            }
+            .map { prefs -> prefs[Keys.RUNTIME_VIDEO_FAILURES].orEmpty() }
+            .first()
+
+    suspend fun setRuntimeVideoFailureKeys(keys: Set<String>) {
+        dataStore.edit { prefs ->
+            if (keys.isEmpty()) {
+                prefs.remove(Keys.RUNTIME_VIDEO_FAILURES)
+            } else {
+                prefs[Keys.RUNTIME_VIDEO_FAILURES] = keys
+            }
+        }
+    }
+
     suspend fun setDefaultIptvListId(listId: Long?) {
         dataStore.edit { prefs ->
             if (listId == null) {
@@ -319,6 +341,7 @@ class SettingsRepository(
         val TORRENT_WIFI_ONLY = booleanPreferencesKey("torrent_wifi_only")
         val TORRENT_DELETE_ON_EXIT = booleanPreferencesKey("torrent_delete_on_exit")
         val EXCLUDED_STREAM_ADDON_IDS = stringSetPreferencesKey("excluded_stream_addon_ids")
+        val RUNTIME_VIDEO_FAILURES = stringSetPreferencesKey("runtime_video_failures")
 
         const val LAST_UPDATED_PREFIX = "iptv_last_updated_"
         const val HIDDEN_CATEGORIES_PREFIX = "iptv_hidden_categories_"

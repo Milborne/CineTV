@@ -551,6 +551,8 @@ class PlaybackErrorDiagnosticsTest {
         )
         assertTrue(swMapped.isVideoDecoderFailure)
         assertFalse(swMapped.canTryFallbackDecoder)
+        assertTrue(swMapped.userMessage.contains("4K HEVC 10-bit"))
+        assertTrue(swMapped.userMessage.contains("1080p"))
 
         // Si el error proviene del renderer de audio DTS, atribuirlo al audio y NO culpar a c2.mtk.hevc.decoder
         val audioFormat = Format.Builder()

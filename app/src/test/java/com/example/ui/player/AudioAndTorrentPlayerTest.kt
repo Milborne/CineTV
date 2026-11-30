@@ -2,6 +2,12 @@ package com.example.ui.player
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -15,6 +21,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.DEFAULT_USER_ID
 import com.example.data.local.entity.PlaybackProgress
 import com.example.data.repository.MediaRepository
+import com.example.ui.theme.CineTvTheme
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +49,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AudioAndTorrentPlayerTest {
+
+    @get:org.junit.Rule
+    val composeRule = createComposeRule()
 
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var database: AppDatabase
@@ -220,5 +230,27 @@ class AudioAndTorrentPlayerTest {
         assertNotNull(saved)
         assertEquals(95_000L, saved!!.positionMs)
         scope.cancel()
+    }
+
+    @Test
+    fun `TorrentSeekingOverlay renders compact horizontal pill with spinner, short label, peers and speed`() {
+        composeRule.setContent {
+            CineTvTheme {
+                TorrentSeekingOverlay(
+                    peers = 5,
+                    downloadRateBytesPerSec = 849L * 1024L,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val bounds = composeRule.onNodeWithTag("torrent_seeking_overlay")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        composeRule.onNodeWithTag("torrent_seeking_spinner").assertIsDisplayed()
+        composeRule.onNodeWithText("Descargando…").assertIsDisplayed()
+        composeRule.onNodeWithText("5 pares", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("849 KB/s", substring = true).assertIsDisplayed()
+        assertTrue("La píldora compacta debe medir <= 48dp de alto", (bounds.bottom - bounds.top) <= 48.dp)
     }
 }

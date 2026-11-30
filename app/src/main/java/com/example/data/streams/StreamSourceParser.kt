@@ -262,9 +262,8 @@ object StreamSourceParser {
 
     /**
      * Ordena las fuentes según:
-     * 1. Nivel de calidad preferida configurada en Ajustes (Auto / 1080p / 720p).
-     * 2. Dentro de cada nivel de calidad: fuentes compatibles con el dispositivo ANTES que fuentes
-     *    marcadas como posiblemente incompatibles.
+     * 1. Fuentes compatibles con el dispositivo ANTES que fuentes marcadas como posiblemente incompatibles.
+     * 2. Nivel de calidad preferida configurada en Ajustes (Auto / 1080p / 720p).
      * 3. Fuentes normales ANTES que fuentes con tamaño sospechoso.
      * 4. Fuentes DirectUrl ANTES que fuentes Torrent.
      * 5. Seeders: positivos descendente, luego desconocidos (?), luego 0 confirmados.
@@ -276,8 +275,8 @@ object StreamSourceParser {
     ): List<StreamSource> {
         if (sources.size <= 1) return sources
         return sources.sortedWith(
-            compareBy<StreamSource> { qualityRank(it.quality, preferredQuality) }
-                .thenBy { if (it.isLikelyIncompatible) 1 else 0 }
+            compareBy<StreamSource> { if (it.isLikelyIncompatible) 1 else 0 }
+                .thenBy { qualityRank(it.quality, preferredQuality) }
                 .thenBy { if (it.isSuspiciousSize) 1 else 0 }
                 .thenBy { if (it.isDirect) 0 else 1 }
                 .thenBy { seedersSortBucket(it.seeders) }

@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 import com.example.data.diagnostics.BreadcrumbLogger
+import com.example.data.player.DeviceVideoCapabilitiesProvider
 
 /**
  * RenderersFactory de CineTV:
@@ -124,9 +125,17 @@ internal class DolbyVisionFallbackMediaCodecSelector(
     }
 
     private fun filterExcluded(infos: List<MediaCodecInfo>): MutableList<MediaCodecInfo> {
-        if (excludedDecoderNames.isEmpty()) return infos.toMutableList()
-        return infos.filterNot { info ->
-            excludedDecoderNames.any { excluded -> excluded.equals(info.name, ignoreCase = true) }
+        val filtered = if (excludedDecoderNames.isEmpty()) {
+            infos
+        } else {
+            infos.filterNot { info ->
+                excludedDecoderNames.any { excluded -> excluded.equals(info.name, ignoreCase = true) }
+            }
+        }
+        return filtered.sortedBy { info ->
+            val isSw = info.softwareOnly ||
+                (!info.hardwareAccelerated && DeviceVideoCapabilitiesProvider.isSoftwareName(info.name))
+            if (isSw) 1 else 0
         }.toMutableList()
     }
 }

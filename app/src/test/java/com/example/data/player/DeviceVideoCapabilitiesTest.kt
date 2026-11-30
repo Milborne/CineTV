@@ -217,7 +217,7 @@ class DeviceVideoCapabilitiesTest {
     }
 
     @Test
-    fun sortSources_placesIncompatibleAfterCompatibleWithinSameQualityTierWithoutHidingOrMutatingId() {
+    fun sortSources_placesAllCompatibleBeforeIncompatibleAcrossQualityTiersWithoutHidingOrMutatingId() {
         val sources = listOf(
             // 1080p incompatible (AV1) con muchos seeders
             torrentSource("src_1080_av1", StreamQuality.FHD_1080P, listOf(StreamTechTag.AV1), seeders = 500),
@@ -232,22 +232,35 @@ class DeviceVideoCapabilitiesTest {
         )
 
         val evaluated = SourceCompatibilityEvaluator.applyToSources(sources, midRange1080pProfile)
-        val sorted = StreamSourceParser.sortSources(evaluated, PreferredQuality.P1080)
+        val sortedP1080 = StreamSourceParser.sortSources(evaluated, PreferredQuality.P1080)
 
-        // Ninguna fuente se oculta y los IDs se mantienen estables
-        assertEquals(5, sorted.size)
+        // Ninguna fuente se oculta y todas las compatibles quedan por encima de las incompatibles
+        assertEquals(5, sortedP1080.size)
         assertEquals(
             listOf(
                 "src_1080_direct", // 1080p compatible + directa
                 "src_1080_h264",   // 1080p compatible + torrent
-                "src_1080_av1",    // 1080p incompatible -> después de compatibles dentro de 1080p
-                "src_4k_hdr",      // 4K (segundo tier en P1080)
-                "src_720_ok",      // 720p (tercer tier)
+                "src_720_ok",      // 720p compatible -> por encima de fuentes incompatibles
+                "src_1080_av1",    // 1080p incompatible -> primero entre incompatibles en P1080
+                "src_4k_hdr",      // 4K incompatible -> segundo entre incompatibles en P1080
             ),
-            sorted.map { it.id },
+            sortedP1080.map { it.id },
         )
-        assertTrue(sorted.first { it.id == "src_1080_av1" }.isLikelyIncompatible)
-        assertFalse(sorted.first { it.id == "src_1080_h264" }.isLikelyIncompatible)
+        assertTrue(sortedP1080.first { it.id == "src_1080_av1" }.isLikelyIncompatible)
+        assertFalse(sortedP1080.first { it.id == "src_1080_h264" }.isLikelyIncompatible)
+
+        // En calidad AUTO, 1080p compatible también queda por encima de 4K incompatible
+        val sortedAuto = StreamSourceParser.sortSources(evaluated, PreferredQuality.AUTO)
+        assertEquals(
+            listOf(
+                "src_1080_direct",
+                "src_1080_h264",
+                "src_720_ok",
+                "src_4k_hdr",
+                "src_1080_av1",
+            ),
+            sortedAuto.map { it.id },
+        )
     }
 
     @Test
@@ -369,6 +382,45 @@ class DeviceVideoCapabilitiesTest {
 
             val after1080 = SourceCompatibilityEvaluator.evaluate(source1080Hevc10, flagship4kProfile)
             assertFalse(after1080.isLikelyIncompatible)
+
+            // También marca torrents 4K x265/HEVC que omitieron la etiqueta explícita 10bit/HDR
+            val untagged4kHevc = torrentSource(
+                "flagship_4k_untagged",
+                StreamQuality.UHD_4K,
+                listOf(StreamTechTag.HEVC),
+            )
+            assertTrue(SourceCompatibilityEvaluator.evaluate(untagged4kHevc, flagship4kProfile).isLikelyIncompatible)
+        } finally {
+            DeviceVideoCapabilitiesProvider.clearRuntimeFailuresForTesting()
+        }
+    }
+
+    @Test
+    fun runtimeVideoFailure_persistsAndHydratesCleanlyViaStorageKeys() {
+        DeviceVideoCapabilitiesProvider.clearRuntimeFailuresForTesting()
+        try {
+            val savedSets = mutableListOf<Set<String>>()
+            val initialFailure = RuntimeVideoFailure(
+                mimeType = MimeTypes.VIDEO_H265,
+                is10Bit = true,
+                minWidth = 3840,
+                minHeight = 2160,
+            )
+            DeviceVideoCapabilitiesProvider.initializePersistence(
+                initialKeys = setOf(initialFailure.toStorageKey(), "invalid|key"),
+                writer = { keys -> savedSets.add(keys) },
+            )
+            assertTrue(initialFailure in DeviceVideoCapabilitiesProvider.getRuntimeFailures())
+
+            DeviceVideoCapabilitiesProvider.recordRuntimeVideoFailure(
+                mimeType = MimeTypes.VIDEO_AV1,
+                is10Bit = false,
+                width = 1920,
+                height = 1080,
+            )
+            assertEquals(1, savedSets.size)
+            assertEquals(2, savedSets.first().size)
+            assertTrue(savedSets.first().all { RuntimeVideoFailure.fromStorageKey(it) != null })
         } finally {
             DeviceVideoCapabilitiesProvider.clearRuntimeFailuresForTesting()
         }

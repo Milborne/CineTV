@@ -90,7 +90,32 @@ data class RuntimeVideoFailure(
     val is10Bit: Boolean,
     val minWidth: Int,
     val minHeight: Int,
-)
+) {
+    fun toStorageKey(): String =
+        "${mimeType.lowercase(Locale.ROOT)}|${if (is10Bit) 1 else 0}|$minWidth|$minHeight"
+
+    companion object {
+        fun fromStorageKey(raw: String): RuntimeVideoFailure? {
+            val parts = raw.trim().split('|')
+            if (parts.size != 4) return null
+            val mime = parts[0].trim().lowercase(Locale.ROOT)
+            if (!mime.startsWith("video/")) return null
+            val is10 = when (parts[1].trim()) {
+                "1", "true" -> true
+                "0", "false" -> false
+                else -> return null
+            }
+            val w = parts[2].trim().toIntOrNull()?.takeIf { it >= 0 } ?: return null
+            val h = parts[3].trim().toIntOrNull()?.takeIf { it >= 0 } ?: return null
+            return RuntimeVideoFailure(
+                mimeType = mime,
+                is10Bit = is10,
+                minWidth = w,
+                minHeight = h,
+            )
+        }
+    }
+}
 
 @Immutable
 data class DeviceVideoCapabilityProfile(
@@ -184,7 +209,8 @@ object SourceCompatibilityEvaluator {
         val impliesHevc = hasHevc || (is4k && (hasHdr || hasBit10 || hasRemux))
         val implies10Bit = hasBit10 || hasHdr || (is4k && hasRemux)
 
-        // 0. Fallos reales aprendidos en esta sesión (p. ej. HW decoder que anunció 4K Main10 pero falló al decodificar)
+        // 0. Fallos reales aprendidos (p. ej. HW decoder que anunció 4K Main10 pero falló al decodificar).
+        // Muchos torrents 4K HEVC/x265 omiten la etiqueta explícita "10bit" o "HDR" aunque sean Main10.
         if (runtimeFailures.isNotEmpty()) {
             val candidateMime = when {
                 hasAv1 -> MimeTypes.VIDEO_AV1
@@ -192,10 +218,11 @@ object SourceCompatibilityEvaluator {
                 impliesHevc || hasDolbyVision -> MimeTypes.VIDEO_H265
                 else -> MimeTypes.VIDEO_H264
             }
+            val assumes10BitForRuntimeMatch = implies10Bit || hasDolbyVision || (is4k && hasHevc)
             if (matchesRuntimeFailure(
                     failures = runtimeFailures,
                     mimeType = candidateMime,
-                    is10Bit = implies10Bit || hasDolbyVision,
+                    is10Bit = assumes10BitForRuntimeMatch,
                     targetWidth = targetWidth,
                     targetHeight = targetHeight,
                 )
@@ -393,6 +420,9 @@ object DeviceVideoCapabilitiesProvider {
     private val _runtimeFailureRevision = MutableStateFlow(0)
     val runtimeFailureRevision: StateFlow<Int> = _runtimeFailureRevision.asStateFlow()
 
+    @Volatile
+    private var persistenceWriter: ((Set<String>) -> Unit)? = null
+
     fun getProfile(): DeviceVideoCapabilityProfile {
         cachedProfile?.let { return it }
         return synchronized(this) {
@@ -402,6 +432,23 @@ object DeviceVideoCapabilitiesProvider {
 
     fun getRuntimeFailures(): Set<RuntimeVideoFailure> =
         if (runtimeFailures.isEmpty()) emptySet() else runtimeFailures.toSet()
+
+    fun initializePersistence(
+        initialKeys: Set<String>,
+        writer: (Set<String>) -> Unit,
+    ) {
+        persistenceWriter = writer
+        var changed = false
+        for (key in initialKeys) {
+            val parsed = RuntimeVideoFailure.fromStorageKey(key) ?: continue
+            if (runtimeFailures.add(parsed)) {
+                changed = true
+            }
+        }
+        if (changed) {
+            _runtimeFailureRevision.value = _runtimeFailureRevision.value + 1
+        }
+    }
 
     fun recordRuntimeVideoFailure(
         mimeType: String?,
@@ -419,10 +466,44 @@ object DeviceVideoCapabilitiesProvider {
         )
         if (runtimeFailures.add(entry)) {
             _runtimeFailureRevision.value = _runtimeFailureRevision.value + 1
+            val snapshotKeys = runtimeFailures.mapTo(LinkedHashSet()) { it.toStorageKey() }
+            persistenceWriter?.invoke(snapshotKeys)
         }
     }
 
+    /**
+     * Determina si existe al menos otro decodificador viable antes de reconstruir ExoPlayer en un
+     * intento de respaldo. Para 4K 10-bit exige un decodificador por hardware alternativo, evitando
+     * caer en decodificadores por software (como `c2.android.hevc.decoder`) que fallan en 4K Main10.
+     */
+    @OptIn(UnstableApi::class)
+    fun hasViableAlternativeVideoDecoder(
+        mimeType: String?,
+        excludedDecoderNames: Set<String>,
+        is4k: Boolean,
+        is10Bit: Boolean,
+    ): Boolean {
+        val cleanMime = mimeType?.trim()?.takeIf { it.startsWith("video/", ignoreCase = true) } ?: return true
+        val candidates = runCatching {
+            MediaCodecUtil.getDecoderInfos(cleanMime, /* secure = */ false, /* tunneling = */ false)
+        }.getOrNull() ?: return true
+        if (candidates.isEmpty()) return false
+
+        val remaining = candidates.filterNot { info ->
+            excludedDecoderNames.any { excluded -> excluded.equals(info.name, ignoreCase = true) }
+        }
+        if (remaining.isEmpty()) return false
+
+        if (is4k && is10Bit) {
+            return remaining.any { info ->
+                !info.softwareOnly && (info.hardwareAccelerated || !isSoftwareName(info.name))
+            }
+        }
+        return true
+    }
+
     internal fun clearRuntimeFailuresForTesting() {
+        persistenceWriter = null
         runtimeFailures.clear()
         _runtimeFailureRevision.value = 0
     }

@@ -20,8 +20,12 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.entity.Addon
 import com.example.data.settings.SettingsRepository
 import com.example.data.streams.AddonManifestCache
+import com.example.data.streams.StreamQuality
 import com.example.data.streams.StreamRepository
+import com.example.data.streams.StreamSource
+import com.example.data.streams.StreamSourceKind
 import com.example.data.streams.StreamTarget
+import com.example.data.streams.StreamTechTag
 import com.example.data.streams.StremioStreamClient
 import com.example.data.torrent.TorrentNativeStatus
 import com.example.ui.theme.CineTvTheme
@@ -301,5 +305,43 @@ class StreamSourcesScreenLayoutTest {
             "El panel de detalle en TV 1080p debe situarse a la derecha de la lista",
             listBounds.right <= detailBounds.left + 1.dp,
         )
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h450dp-land-xhdpi")
+    fun `IncompatibleSourceWarningDialog confirms before launching incompatible source and allows cancel or proceed`() {
+        val sampleSource = StreamSource(
+            id = "bad_4k",
+            addonName = "Comet",
+            quality = StreamQuality.UHD_4K,
+            title = "Movie.2024.2160p.HEVC.10bit.HDR.mkv",
+            sizeBytes = 15_000_000_000L,
+            seeders = 50,
+            kind = StreamSourceKind.Torrent(infoHash = "0123456789abcdef0123456789abcdef01234567"),
+            techTags = listOf(StreamTechTag.HEVC, StreamTechTag.BIT_10, StreamTechTag.HDR),
+            isLikelyIncompatible = true,
+            incompatibilityReason = "HEVC 4K 10-bit (High Tier) puede fallar en este dispositivo",
+        )
+        var chosenCancelCount = 0
+        var tryAnywayCount = 0
+
+        composeRule.setContent {
+            CineTvTheme {
+                IncompatibleSourceWarningDialog(
+                    source = sampleSource,
+                    onChooseAnotherSource = { chosenCancelCount++ },
+                    onTryAnyway = { tryAnywayCount++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("incompatible_source_warning_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Formato posiblemente incompatible").assertIsDisplayed()
+        composeRule.onNodeWithTag("incompatible_source_cancel_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("incompatible_source_proceed_button").assertIsDisplayed().performClick()
+
+        assertTrue(chosenCancelCount == 1)
+        assertTrue(tryAnywayCount == 1)
     }
 }
