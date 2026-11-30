@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import com.example.data.diagnostics.BreadcrumbLogger
 import java.io.IOException
 import java.io.RandomAccessFile
 import kotlin.math.min
@@ -45,14 +46,20 @@ class TorrentDataSource(
     private var bytesRemaining: Long = 0L
     private var lastPrioritizedPiece: Int = -1
     private var opened: Boolean = false
+    private var loggedFirstRead: Boolean = false
 
     @Volatile
     private var closed: Boolean = false
 
     override fun open(dataSpec: DataSpec): Long {
         closed = false
+        loggedFirstRead = false
         uri = dataSpec.uri
         transferInitializing(dataSpec)
+        BreadcrumbLogger.log(
+            "datasource_open",
+            "pos=${dataSpec.position} fileSize=${pieceAccess.fileSizeBytes}",
+        )
 
         val fileSize = pieceAccess.fileSizeBytes.coerceAtLeast(0L)
         if (dataSpec.position < 0L || dataSpec.position > fileSize) {
@@ -89,6 +96,10 @@ class TorrentDataSource(
             pieceAccess.prioritizeForByteOffset(currentPosition)
         }
 
+        val deadlineNanos = System.nanoTime() +
+            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(seekPieceTimeoutMs.coerceAtLeast(100L))
+
+        // 1. Bloquear hasta que la pieza solicitada esté completamente descargada y verificada.
         if (!pieceAccess.hasPiece(currentPiece)) {
             onWaitingForPiecesChanged(true)
             try {
@@ -101,7 +112,7 @@ class TorrentDataSource(
                 if (closed) {
                     return C.RESULT_END_OF_INPUT
                 }
-                if (!ready) {
+                if (!ready || !pieceAccess.hasPiece(currentPiece)) {
                     throw TorrentSeekTimeoutException()
                 }
             } finally {
@@ -111,7 +122,6 @@ class TorrentDataSource(
 
         if (closed) return C.RESULT_END_OF_INPUT
 
-        val raf = ensureRandomAccessFileOpen()
         val safePieceLen = pieceAccess.pieceLengthBytes.coerceAtLeast(1).toLong()
         val absPos = pieceAccess.fileOffsetBytes + currentPosition
         val pieceEndAbs = (currentPiece.toLong() + 1L) * safePieceLen
@@ -125,10 +135,23 @@ class TorrentDataSource(
 
         if (maxToRead <= 0) return C.RESULT_END_OF_INPUT
 
-        raf.seek(currentPosition)
-        val bytesRead = raf.read(buffer, offset, maxToRead)
-        if (bytesRead == -1) {
-            return C.RESULT_END_OF_INPUT
+        // 2. Proteger contra latencia de escritura en archivos dispersos (sparse) en disco:
+        //    jamás devolver ceros, lectura corta por falta de flush ni EOF prematuro mientras
+        //    bytesRemaining > 0 y el DataSource siga abierto.
+        val bytesRead = readFlushedBytesWithTimeout(
+            buffer = buffer,
+            offset = offset,
+            maxToRead = maxToRead,
+            deadlineNanos = deadlineNanos,
+        )
+        if (closed) return C.RESULT_END_OF_INPUT
+
+        if (!loggedFirstRead && bytesRead > 0) {
+            loggedFirstRead = true
+            BreadcrumbLogger.log(
+                "datasource_first_read",
+                "bytes=$bytesRead piece=$currentPiece",
+            )
         }
 
         currentPosition += bytesRead.toLong()
@@ -156,6 +179,39 @@ class TorrentDataSource(
         }
     }
 
+    private fun readFlushedBytesWithTimeout(
+        buffer: ByteArray,
+        offset: Int,
+        maxToRead: Int,
+        deadlineNanos: Long,
+    ): Int {
+        val expectedEndPosition = currentPosition + maxToRead.toLong()
+        while (!closed) {
+            val file = pieceAccess.file
+            if (file.exists()) {
+                val raf = ensureRandomAccessFileOpen()
+                val diskLength = raf.length()
+                if (diskLength >= expectedEndPosition) {
+                    raf.seek(currentPosition)
+                    val readCount = raf.read(buffer, offset, maxToRead)
+                    if (readCount > 0) {
+                        return readCount
+                    }
+                }
+            }
+            if (System.nanoTime() >= deadlineNanos) {
+                throw TorrentSeekTimeoutException()
+            }
+            try {
+                Thread.sleep(DISK_FLUSH_POLL_MS)
+            } catch (_: InterruptedException) {
+                if (closed) return 0
+                throw TorrentSeekTimeoutException()
+            }
+        }
+        return 0
+    }
+
     private fun ensureRandomAccessFileOpen(): RandomAccessFile {
         randomAccessFile?.let { return it }
         val file = pieceAccess.file
@@ -169,5 +225,6 @@ class TorrentDataSource(
 
     companion object {
         const val DEFAULT_SEEK_PIECE_TIMEOUT_MS: Long = 25_000L
+        private const val DISK_FLUSH_POLL_MS: Long = 15L
     }
 }

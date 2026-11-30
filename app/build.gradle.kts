@@ -45,11 +45,17 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      ndk {
+        abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      ndk {
+        abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -105,10 +111,11 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)
+  implementation(libs.jellyfin.media3.ffmpeg.decoder)
   implementation(libs.libtorrent4j)
   implementation(libs.libtorrent4j.android.arm)
   implementation(libs.libtorrent4j.android.arm64)
-  implementation(libs.libtorrent4j.android.x8664)
+  debugImplementation(libs.libtorrent4j.android.x8664)
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)

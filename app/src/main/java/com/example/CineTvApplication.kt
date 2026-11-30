@@ -4,6 +4,8 @@ import android.app.Application
 import com.example.data.catalog.CatalogCache
 import com.example.data.catalog.CatalogRepository
 import com.example.data.catalog.CinemetaCatalogProvider
+import com.example.data.diagnostics.BreadcrumbLogger
+import com.example.data.diagnostics.CrashDiagnosticsReporter
 import com.example.data.local.AppDatabase
 import com.example.data.repository.LiveTvRepository
 import com.example.data.repository.MediaRepository
@@ -11,6 +13,9 @@ import com.example.data.repository.SourcesRepository
 import com.example.data.settings.SettingsRepository
 import com.example.data.streams.AddonManifestCache
 import com.example.data.streams.StreamRepository
+import com.example.data.torrent.Libtorrent4jEngine
+import com.example.data.torrent.TorrentEngine
+import com.example.data.torrent.TorrentTempStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,12 +78,35 @@ class CineTvApplication : Application() {
         )
     }
 
+    // Motor torrent perezoso: nunca se instancia al iniciar la app, solo al reproducir un torrent.
+    private val torrentEngineDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        Libtorrent4jEngine(this)
+    }
+
+    val torrentEngine: TorrentEngine by torrentEngineDelegate
+
+    fun isTorrentEngineInitialized(): Boolean = torrentEngineDelegate.isInitialized()
+
     override fun onCreate() {
         super.onCreate()
-        // Limpieza ligera en frío de posibles archivos temporales de torrents tras un cierre inesperado.
+        // Instrumentación de diagnóstico de cierres: logger síncrono + uncaught handler + exit reasons (API 30+).
+        BreadcrumbLogger.init(this)
+        CrashDiagnosticsReporter.installUncaughtExceptionHandler(this)
+        CrashDiagnosticsReporter.captureHistoricalExitReasons(this)
+
+        // Limpieza ligera en frío respetando la preferencia de caché de torrents.
         applicationScope.launch {
             runCatching {
-                com.example.data.torrent.TorrentTempStorage.sweepOrphanedSessions(cacheDir)
+                val settings = settingsRepository.getCurrentSettings()
+                if (settings.torrentDeleteOnExit) {
+                    TorrentTempStorage.sweepOrphanedSessions(cacheDir)
+                } else {
+                    TorrentTempStorage.deleteSessionDir(TorrentTempStorage.legacyRootDir(cacheDir))
+                    TorrentTempStorage.enforceMaxCacheSize(
+                        cacheDir = cacheDir,
+                        maxBytes = settings.torrentMaxCacheSize.maxBytes,
+                    )
+                }
             }
         }
     }

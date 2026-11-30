@@ -95,12 +95,22 @@ data class StreamSource(
     val seeders: Int? = null,
     val kind: StreamSourceKind,
     val bingeGroup: String? = null,
+    val addonId: Long = 0L,
+    val rawDetails: String? = null,
+    val languages: List<StreamLanguage> = emptyList(),
+    val techTags: List<StreamTechTag> = emptyList(),
+    val isSuspiciousSize: Boolean = false,
+    val isLikelyIncompatible: Boolean = false,
+    val incompatibilityReason: String? = null,
 ) {
     val isDirect: Boolean
         get() = kind is StreamSourceKind.DirectUrl
 
     val isTorrent: Boolean
         get() = kind is StreamSourceKind.Torrent
+
+    /** Tamaño formateado una sola vez al crear la instancia para evitar trabajo en cada recomposición. */
+    val formattedSize: String? = StreamSourceParser.formatFileSize(sizeBytes)
 }
 
 @Immutable
@@ -188,11 +198,22 @@ data class StreamTarget(
 }
 
 @Immutable
+enum class AddonErrorReason {
+    TIMEOUT,
+    HTTP_ERROR,
+    NETWORK,
+    GENERIC,
+}
+
+@Immutable
 sealed interface AddonQueryState {
     data object Loading : AddonQueryState
     data class Success(val count: Int) : AddonQueryState
     data object Empty : AddonQueryState
-    data object Error : AddonQueryState
+    data class Error(
+        val reason: AddonErrorReason = AddonErrorReason.GENERIC,
+        val httpCode: Int? = null,
+    ) : AddonQueryState
 }
 
 @Immutable
@@ -206,6 +227,7 @@ data class AddonQueryStatus(
 data class StreamResolutionState(
     val hasEnabledAddons: Boolean = true,
     val hasEligibleStreamAddons: Boolean = true,
+    val allAddonsExcluded: Boolean = false,
     val addonStatuses: List<AddonQueryStatus> = emptyList(),
     val sources: List<StreamSource> = emptyList(),
     val isLoading: Boolean = true,

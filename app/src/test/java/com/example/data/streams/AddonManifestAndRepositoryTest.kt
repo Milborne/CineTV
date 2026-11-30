@@ -100,7 +100,7 @@ class AddonManifestAndRepositoryTest {
     }
 
     @Test
-    fun `manifest cache serves from memory and disk within 24h and refreshes after expiry`() = runTest {
+    fun `manifest cache serves from memory and disk within 24h and refreshes after expiry`() = runTest(testDispatcher) {
         var nowMs = 1_700_000_000_000L
         var networkCalls = 0
         val manifestJson = """
@@ -139,7 +139,7 @@ class AddonManifestAndRepositoryTest {
     }
 
     @Test
-    fun `repository queries eligible addons in parallel isolates failures and caches 10 minutes in memory`() = runTest {
+    fun `repository queries eligible addons in parallel isolates failures and caches 10 minutes in memory`() = runTest(testDispatcher) {
         val dao = database.addonDao()
         dao.insert(
             Addon(
@@ -236,7 +236,7 @@ class AddonManifestAndRepositoryTest {
 
         val badStatus = finalState.addonStatuses.first { it.addonName == "BadAddon" }
         val goodStatus = finalState.addonStatuses.first { it.addonName == "GoodAddon" }
-        assertEquals(AddonQueryState.Error, badStatus.state)
+        assertEquals(AddonQueryState.Error(AddonErrorReason.NETWORK), badStatus.state)
         assertEquals(AddonQueryState.Success(1), goodStatus.state)
         assertEquals(2, streamCalls)
 
@@ -251,5 +251,94 @@ class AddonManifestAndRepositoryTest {
         nowMs += 6L * 60L * 1000L
         repo.resolveStreams(target).toList()
         assertEquals(4, streamCalls)
+    }
+
+    @Test
+    fun `repository respects excludedAddonIds and classifies timeout and HTTP error reasons`() = runTest(testDispatcher) {
+        val dao = database.addonDao()
+        val id1 = dao.insert(
+            Addon(
+                url = "https://comet.example.com/manifest.json",
+                baseUrl = "https://comet.example.com",
+                name = "Comet",
+                version = "1.0.0",
+                enabled = true,
+            ),
+        )
+        val id2 = dao.insert(
+            Addon(
+                url = "https://torrentio.example.com/manifest.json",
+                baseUrl = "https://torrentio.example.com",
+                name = "Torrentio",
+                version = "1.0.0",
+                enabled = true,
+            ),
+        )
+        val id3 = dao.insert(
+            Addon(
+                url = "https://timeout.example.com/manifest.json",
+                baseUrl = "https://timeout.example.com",
+                name = "SlowAddon",
+                version = "1.0.0",
+                enabled = true,
+            ),
+        )
+
+        val manifestCache = AddonManifestCache(
+            cacheRootDir = tempCacheDir,
+            ioDispatcher = testDispatcher,
+            fetcher = {
+                """{"id":"s","name":"Stream","version":"1","resources":["stream"],"types":["movie"],"idPrefixes":["tt"]}"""
+            },
+        )
+
+        val queriedUrls = mutableListOf<String>()
+        val streamClient = StremioStreamClient(
+            ioDispatcher = testDispatcher,
+            rawDownloader = { requestUrl ->
+                queriedUrls.add(requestUrl)
+                when {
+                    requestUrl.contains("torrentio.example.com") -> throw IOException("HTTP 502")
+                    requestUrl.contains("timeout.example.com") -> throw java.net.SocketTimeoutException("Read timed out")
+                    else -> """{"streams":[{"name":"Comet\n1080p","title":"Film.1080p.ESP.mkv","url":"https://cdn.comet.example.com/1.mkv"}]}"""
+                }
+            },
+        )
+
+        val repo = StreamRepository(
+            addonDao = dao,
+            manifestCache = manifestCache,
+            streamClient = streamClient,
+            ioDispatcher = testDispatcher,
+        )
+
+        val target = StreamTarget(
+            mediaType = CatalogMediaType.MOVIE,
+            imdbId = "tt0133093",
+            title = "The Matrix",
+        )
+
+        // Excluir id3: solo se deben consultar Comet (id1) y Torrentio (id2)
+        val stateWithExclusion = repo.resolveStreams(target, excludedAddonIds = setOf(id3)).toList().last()
+        assertFalse(stateWithExclusion.allAddonsExcluded)
+        assertEquals(2, stateWithExclusion.addonStatuses.size)
+        assertFalse(queriedUrls.any { it.contains("timeout.example.com") })
+        assertEquals(
+            AddonQueryState.Error(AddonErrorReason.HTTP_ERROR, httpCode = 502),
+            stateWithExclusion.addonStatuses.first { it.addonId == id2 }.state,
+        )
+        assertEquals(id1, stateWithExclusion.sources.first().addonId)
+
+        // Incluir id3 y verificar razón TIMEOUT
+        val stateWithTimeout = repo.resolveStreams(target, forceRefresh = true, excludedAddonIds = setOf(id2)).toList().last()
+        assertEquals(
+            AddonQueryState.Error(AddonErrorReason.TIMEOUT),
+            stateWithTimeout.addonStatuses.first { it.addonId == id3 }.state,
+        )
+
+        // Excluir todos los addons activos -> allAddonsExcluded = true
+        val stateAllExcluded = repo.resolveStreams(target, excludedAddonIds = setOf(id1, id2, id3)).toList().last()
+        assertTrue(stateAllExcluded.allAddonsExcluded)
+        assertTrue(stateAllExcluded.sources.isEmpty())
     }
 }

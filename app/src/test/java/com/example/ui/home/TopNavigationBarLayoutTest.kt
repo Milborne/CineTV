@@ -1,7 +1,8 @@
 package com.example.ui.home
 
+import android.app.UiModeManager
 import android.content.Context
-import androidx.compose.foundation.layout.Box
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -24,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -33,7 +35,16 @@ class TopNavigationBarLayoutTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private fun enableTelevisionMode() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+        shadowOf(uiModeManager).currentModeType = Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
     private fun assertTopBarFitsWithinViewport(expectTvOverscan: Boolean = false) {
+        if (expectTvOverscan) {
+            enableTelevisionMode()
+        }
         composeRule.setContent {
             CineTvTheme {
                 val isTv = rememberIsTelevisionDevice()
@@ -131,27 +142,27 @@ class TopNavigationBarLayoutTest {
     }
 
     @Test
-    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-land-mdpi")
+    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-land-television-mdpi")
     fun `top bar fits cleanly on 1280x720 at density 1_0 mdpi`() {
-        assertTopBarFitsWithinViewport(expectTvOverscan = false)
+        assertTopBarFitsWithinViewport(expectTvOverscan = true)
     }
 
     @Test
-    @Config(sdk = [36], qualifiers = "w962dp-h541dp-land-tvdpi")
+    @Config(sdk = [36], qualifiers = "w962dp-h541dp-land-television-tvdpi")
     fun `top bar fits cleanly on 1280x720 at density 1_33 tvdpi`() {
-        assertTopBarFitsWithinViewport(expectTvOverscan = false)
+        assertTopBarFitsWithinViewport(expectTvOverscan = true)
     }
 
     @Test
-    @Config(sdk = [36], qualifiers = "w960dp-h540dp-land-xhdpi")
+    @Config(sdk = [36], qualifiers = "w960dp-h540dp-land-television-xhdpi")
     fun `top bar fits cleanly on 1920x1080 at density 2_0 xhdpi`() {
-        assertTopBarFitsWithinViewport(expectTvOverscan = false)
+        assertTopBarFitsWithinViewport(expectTvOverscan = true)
     }
 
     @Test
-    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-land-xxhdpi")
+    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-land-television-xxhdpi")
     fun `top bar fits cleanly on 3840x2160 at density 3_0 xxhdpi`() {
-        assertTopBarFitsWithinViewport(expectTvOverscan = false)
+        assertTopBarFitsWithinViewport(expectTvOverscan = true)
     }
 
     @Test
@@ -169,6 +180,7 @@ class TopNavigationBarLayoutTest {
     @Test
     @Config(sdk = [36], qualifiers = "w960dp-h540dp-land-television-xhdpi")
     fun `diagnostics provider collects display metrics and detects TV mode`() {
+        enableTelevisionMode()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val diag = DeviceDiagnosticsProvider.collect(context)
         assertTrue(diag.widthPx > 0)

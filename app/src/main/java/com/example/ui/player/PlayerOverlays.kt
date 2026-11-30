@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -337,10 +338,11 @@ fun TvPlayerControlsOverlay(
                             ""
                         }
                         listOf(category, positionPart).filter { it.isNotBlank() }.joinToString(" • ")
-                    } else if (!torrentTelemetryText.isNullOrBlank()) {
-                        torrentTelemetryText
                     } else {
-                        stringResource(R.string.player_progress_saved_label)
+                        listOfNotNull(
+                            uiState.subtitle?.takeIf { it.isNotBlank() },
+                            torrentTelemetryText?.takeIf { it.isNotBlank() },
+                        ).joinToString(" • ")
                     }
                     if (subtitleText.isNotEmpty()) {
                         Text(
@@ -349,6 +351,7 @@ fun TvPlayerControlsOverlay(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("player_subtitle_text"),
                         )
                     }
                 }
@@ -907,6 +910,47 @@ fun ResizeModeFeedbackBadge(
     }
 }
 
+/**
+ * Aviso compacto no bloqueante mostrado cuando ninguna pista de audio puede decodificarse.
+ */
+@Composable
+fun AudioIncompatibleBadge(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(150)),
+        exit = fadeOut(animationSpec = tween(220)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.90f))
+                .border(1.5.dp, extendedColors.liveBadge.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .testTag("player_audio_incompatible_badge"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.VolumeOff,
+                contentDescription = stringResource(R.string.cd_player_audio_incompatible),
+                tint = extendedColors.liveBadge,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.player_audio_incompatible),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
 @Composable
 fun BufferingOverlay(
     modifier: Modifier = Modifier,
@@ -942,6 +986,8 @@ fun PlayerErrorOverlay(
     message: String,
     onRetry: () -> Unit,
     onBack: () -> Unit,
+    technicalDetails: String? = null,
+    canRetry: Boolean = true,
     isLiveChannel: Boolean = false,
     channelTitle: String? = null,
     onNextChannel: (() -> Unit)? = null,
@@ -955,8 +1001,18 @@ fun PlayerErrorOverlay(
     val chooseSourceFocusRequester = remember { FocusRequester() }
     val backFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(message, channelTitle) {
-        retryFocusRequester.requestFocus()
+    val showNextChannel = isLiveChannel && onNextChannel != null
+    val showChooseAnotherSource = !isLiveChannel && onChooseAnotherSource != null
+    val showRetry = canRetry
+
+    LaunchedEffect(message, channelTitle, showRetry, showChooseAnotherSource, showNextChannel) {
+        val initialTarget = when {
+            showRetry -> retryFocusRequester
+            showChooseAnotherSource -> chooseSourceFocusRequester
+            showNextChannel -> nextChannelFocusRequester
+            else -> backFocusRequester
+        }
+        runCatching { initialTarget.requestFocus() }
     }
 
     Box(
@@ -972,7 +1028,7 @@ fun PlayerErrorOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 640.dp)
+                .widthIn(max = 680.dp)
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.5.dp, extendedColors.divider, cardShape)
@@ -1011,10 +1067,32 @@ fun PlayerErrorOverlay(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("player_error_message"),
             )
+            if (!technicalDetails.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .border(1.dp, extendedColors.divider, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_error_details_label, technicalDetails),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extendedColors.mutedText,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_error_details"),
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(22.dp))
-            val showNextChannel = isLiveChannel && onNextChannel != null
-            val showChooseAnotherSource = !isLiveChannel && onChooseAnotherSource != null
             val middleFocusRequester = when {
                 showNextChannel -> nextChannelFocusRequester
                 showChooseAnotherSource -> chooseSourceFocusRequester
@@ -1026,25 +1104,27 @@ fun PlayerErrorOverlay(
                     .focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TvActionButton(
-                    label = stringResource(R.string.player_retry),
-                    icon = Icons.Filled.Refresh,
-                    primary = true,
-                    focusRequester = retryFocusRequester,
-                    leftRequester = FocusRequester.Cancel,
-                    rightRequester = middleFocusRequester ?: backFocusRequester,
-                    onClick = onRetry,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("player_retry_button"),
-                )
+                if (showRetry) {
+                    TvActionButton(
+                        label = stringResource(R.string.player_retry),
+                        icon = Icons.Filled.Refresh,
+                        primary = true,
+                        focusRequester = retryFocusRequester,
+                        leftRequester = FocusRequester.Cancel,
+                        rightRequester = middleFocusRequester ?: backFocusRequester,
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("player_retry_button"),
+                    )
+                }
                 if (showNextChannel) {
                     TvActionButton(
                         label = stringResource(R.string.player_live_next_channel),
                         icon = Icons.Filled.KeyboardArrowUp,
-                        primary = false,
+                        primary = !showRetry,
                         focusRequester = nextChannelFocusRequester,
-                        leftRequester = retryFocusRequester,
+                        leftRequester = if (showRetry) retryFocusRequester else FocusRequester.Cancel,
                         rightRequester = backFocusRequester,
                         onClick = { onNextChannel?.invoke() },
                         modifier = Modifier
@@ -1055,9 +1135,9 @@ fun PlayerErrorOverlay(
                     TvActionButton(
                         label = stringResource(R.string.player_choose_another_source),
                         icon = Icons.AutoMirrored.Filled.List,
-                        primary = false,
+                        primary = !showRetry,
                         focusRequester = chooseSourceFocusRequester,
-                        leftRequester = retryFocusRequester,
+                        leftRequester = if (showRetry) retryFocusRequester else FocusRequester.Cancel,
                         rightRequester = backFocusRequester,
                         onClick = { onChooseAnotherSource?.invoke() },
                         modifier = Modifier
@@ -1065,12 +1145,14 @@ fun PlayerErrorOverlay(
                             .testTag("player_error_choose_source_button"),
                     )
                 }
+                val backLeftTarget = middleFocusRequester
+                    ?: if (showRetry) retryFocusRequester else FocusRequester.Cancel
                 TvActionButton(
                     label = stringResource(R.string.player_back),
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    primary = false,
+                    primary = !showRetry && middleFocusRequester == null,
                     focusRequester = backFocusRequester,
-                    leftRequester = middleFocusRequester ?: retryFocusRequester,
+                    leftRequester = backLeftTarget,
                     rightRequester = FocusRequester.Cancel,
                     onClick = onBack,
                     modifier = Modifier

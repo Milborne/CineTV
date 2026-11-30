@@ -61,7 +61,7 @@ class StreamProgressKeyTest {
     }
 
     @Test
-    fun `saves and resumes progress under stable movie content key across different direct stream URLs`() = runTest {
+    fun `saves and resumes progress under stable movie content key across different direct stream URLs`() = runTest(testDispatcher) {
         val contentKey = "cinemeta:movie:tt0133093"
         val scope = CoroutineScope(SupervisorJob() + testDispatcher)
 
@@ -95,7 +95,7 @@ class StreamProgressKeyTest {
     }
 
     @Test
-    fun `isolates progress per series episode and resets aspect ratio to FIT on new item`() = runTest {
+    fun `isolates progress per series episode and resets aspect ratio to FIT on new item`() = runTest(testDispatcher) {
         val ep1Key = "cinemeta:series:tt0903747:1:1"
         val ep2Key = "cinemeta:series:tt0903747:1:2"
         val scope = CoroutineScope(SupervisorJob() + testDispatcher)
@@ -128,7 +128,7 @@ class StreamProgressKeyTest {
     }
 
     @Test
-    fun `honors resumePlayback disabled setting for stable content key`() = runTest {
+    fun `honors resumePlayback disabled setting for stable content key`() = runTest(testDispatcher) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val scope = CoroutineScope(SupervisorJob() + testDispatcher)
         val dsFile = File(context.cacheDir, "prefs_${UUID.randomUUID()}.preferences_pb")

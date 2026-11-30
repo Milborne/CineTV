@@ -2,15 +2,19 @@ package com.example.data.streams
 
 import com.example.data.local.dao.AddonDao
 import com.example.data.local.entity.Addon
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -57,9 +61,13 @@ class StreamRepository(
         registerInstance(this)
     }
 
+    fun observeEnabledAddons(): Flow<List<Addon>> =
+        addonDao.observeAll().map { addons -> addons.filter { it.enabled } }
+
     fun resolveStreams(
         target: StreamTarget,
         forceRefresh: Boolean = false,
+        excludedAddonIds: Set<Long> = emptySet(),
     ): Flow<StreamResolutionState> = channelFlow {
         val enabledAddons = withContext(ioDispatcher) {
             addonDao.observeAll().first().filter { it.enabled }
@@ -70,6 +78,7 @@ class StreamRepository(
                 StreamResolutionState(
                     hasEnabledAddons = false,
                     hasEligibleStreamAddons = false,
+                    allAddonsExcluded = false,
                     addonStatuses = emptyList(),
                     sources = emptyList(),
                     isLoading = false,
@@ -78,7 +87,22 @@ class StreamRepository(
             return@channelFlow
         }
 
-        val cacheKey = buildCacheKey(target, enabledAddons)
+        val selectedAddons = enabledAddons.filter { it.id !in excludedAddonIds }
+        if (selectedAddons.isEmpty()) {
+            send(
+                StreamResolutionState(
+                    hasEnabledAddons = true,
+                    hasEligibleStreamAddons = true,
+                    allAddonsExcluded = true,
+                    addonStatuses = emptyList(),
+                    sources = emptyList(),
+                    isLoading = false,
+                ),
+            )
+            return@channelFlow
+        }
+
+        val cacheKey = buildCacheKey(target, selectedAddons)
         if (!forceRefresh) {
             getCached(cacheKey)?.let { cached ->
                 send(cached)
@@ -89,10 +113,10 @@ class StreamRepository(
         val stremioId = target.stremioStreamId()
         val concurrencyGate = Semaphore(MAX_CONCURRENT_REQUESTS)
 
-        // Paso 1: Filtrar addons habilitados según su manifest.json (caché 24 h en disco/memoria).
+        // Paso 1: Filtrar addons seleccionados según su manifest.json (caché 24 h en disco/memoria).
         val eligibleAddons: List<Addon> = withContext(ioDispatcher) {
             supervisorScope {
-                enabledAddons.map { addon ->
+                selectedAddons.map { addon ->
                     async {
                         concurrencyGate.withPermit {
                             val capabilities = runCatching {
@@ -167,6 +191,7 @@ class StreamRepository(
                                         addonKey = addon.id.toString(),
                                         mediaType = target.mediaType,
                                         stremioId = stremioId,
+                                        addonId = addon.id,
                                     )
                                 }
                             }
@@ -199,7 +224,7 @@ class StreamRepository(
                                 statusByAddonId[addon.id] = AddonQueryStatus(
                                     addonId = addon.id,
                                     addonName = addon.name,
-                                    state = AddonQueryState.Error,
+                                    state = classifyAddonError(addonResult.exceptionOrNull()),
                                 )
                             }
 
@@ -259,15 +284,33 @@ class StreamRepository(
         }
     }
 
-    private fun buildCacheKey(target: StreamTarget, enabledAddons: List<Addon>): String {
-        val addonSignature = enabledAddons
+    private fun buildCacheKey(target: StreamTarget, selectedAddons: List<Addon>): String {
+        val addonSignature = selectedAddons
             .map { "${it.id}:${it.version}" }
             .sorted()
             .joinToString(",")
         return "${target.cacheKey()}|$addonSignature"
     }
 
+    internal fun classifyAddonError(throwable: Throwable?): AddonQueryState.Error {
+        if (throwable == null) return AddonQueryState.Error(AddonErrorReason.GENERIC)
+        if (throwable is TimeoutCancellationException || throwable is SocketTimeoutException) {
+            return AddonQueryState.Error(AddonErrorReason.TIMEOUT)
+        }
+        val msg = throwable.message.orEmpty()
+        val httpMatch = REGEX_HTTP_CODE.find(msg)
+        if (httpMatch != null) {
+            val code = httpMatch.groupValues.getOrNull(1)?.toIntOrNull()
+            return AddonQueryState.Error(AddonErrorReason.HTTP_ERROR, httpCode = code)
+        }
+        if (throwable is IOException) {
+            return AddonQueryState.Error(AddonErrorReason.NETWORK)
+        }
+        return AddonQueryState.Error(AddonErrorReason.GENERIC)
+    }
+
     companion object {
+        private val REGEX_HTTP_CODE = Regex("""(?i)\bHTTP\s+(\d{3})\b""")
         const val MAX_CONCURRENT_REQUESTS: Int = 4
         const val PER_ADDON_TIMEOUT_MS: Long = 10_000L
         const val MEMORY_CACHE_TTL_MS: Long = 10L * 60L * 1000L // 10 minutos

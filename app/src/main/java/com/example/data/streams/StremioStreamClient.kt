@@ -33,6 +33,7 @@ class StremioStreamClient(
         addonKey: String,
         mediaType: CatalogMediaType,
         stremioId: String,
+        addonId: Long = addonKey.toLongOrNull() ?: 0L,
     ): List<StreamSource> = withContext(ioDispatcher) {
         val requestUrl = buildStreamRequestUrl(
             baseUrl = addonBaseUrl,
@@ -44,6 +45,8 @@ class StremioStreamClient(
             rawJson = rawJson,
             addonName = addonName,
             addonKey = addonKey,
+            addonId = addonId,
+            mediaType = mediaType,
             maxStreams = StreamSourceParser.MAX_TOTAL_STREAMS,
         )
     }

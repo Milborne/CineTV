@@ -47,6 +47,10 @@ object CacheCleaner {
         AddonManifestCache.clearAllActiveMemoryCaches()
         StreamRepository.clearAllActiveMemoryCaches()
         val appContext = context.applicationContext
+        val cineTvApp = appContext as? com.example.CineTvApplication
+        if (cineTvApp != null && cineTvApp.isTorrentEngineInitialized()) {
+            runCatching { cineTvApp.torrentEngine.stop(deleteData = false) }
+        }
         val targets = listOfNotNull(
             appContext.cacheDir,
             appContext.externalCacheDir,

@@ -51,6 +51,11 @@ class SettingsRepositoryTest {
             assertFalse(defaults.autoEnableSubtitles)
             assertEquals(BufferSize.MEDIUM, defaults.bufferSize)
             assertFalse(defaults.lowMemoryMode)
+            assertEquals(TorrentMaxCacheSize.GB_1, defaults.torrentMaxCacheSize)
+            assertEquals(TorrentDownloadLimit.UNLIMITED, defaults.torrentDownloadLimit)
+            assertEquals(TorrentUploadLimit.KBPS_100, defaults.torrentUploadLimit)
+            assertTrue(defaults.torrentWifiOnly)
+            assertTrue(defaults.torrentDeleteOnExit)
 
             // Guardar cada ajuste
             repo1.setPreferredQuality(PreferredQuality.P720)
@@ -63,6 +68,13 @@ class SettingsRepositoryTest {
             repo1.setBufferSize(BufferSize.LARGE)
             repo1.setLowMemoryMode(true)
 
+            // Guardar ajustes de Torrents (Paso 7C)
+            repo1.setTorrentMaxCacheSize(TorrentMaxCacheSize.GB_2)
+            repo1.setTorrentDownloadLimit(TorrentDownloadLimit.MBPS_10)
+            repo1.setTorrentUploadLimit(TorrentUploadLimit.NO_UPLOAD)
+            repo1.setTorrentWifiOnly(false)
+            repo1.setTorrentDeleteOnExit(false)
+
             // Guardar ajustes de TV en Vivo (Paso 6B)
             repo1.setDefaultIptvListId(42L)
             repo1.setIptvAutoUpdateInterval(IptvAutoUpdateInterval.HOURS_24)
@@ -70,6 +82,9 @@ class SettingsRepositoryTest {
             repo1.setListLastUpdated(42L, 1_732_710_000_000L)
             repo1.setCategoryHidden(42L, "Adultos", hidden = true)
             repo1.setCategoryHidden(42L, "Pruebas", hidden = true)
+
+            // Guardar exclusión de addons de fuentes
+            repo1.setExcludedStreamAddonIds(setOf(7L, 19L))
 
             val updated = repo1.getCurrentSettings()
             assertEquals(PreferredQuality.P720, updated.preferredQuality)
@@ -83,11 +98,17 @@ class SettingsRepositoryTest {
             assertTrue(updated.lowMemoryMode)
             // Modo ahorro de memoria siempre fuerza buffer efectivo Pequeño
             assertEquals(BufferSize.SMALL, updated.effectiveBufferSize)
+            assertEquals(TorrentMaxCacheSize.GB_2, updated.torrentMaxCacheSize)
+            assertEquals(TorrentDownloadLimit.MBPS_10, updated.torrentDownloadLimit)
+            assertEquals(TorrentUploadLimit.NO_UPLOAD, updated.torrentUploadLimit)
+            assertFalse(updated.torrentWifiOnly)
+            assertFalse(updated.torrentDeleteOnExit)
             assertEquals(42L, updated.defaultIptvListId)
             assertEquals(IptvAutoUpdateInterval.HOURS_24, updated.iptvAutoUpdateInterval)
             assertEquals("https://epg.example.com/guide.xml", updated.epgUrl)
             assertEquals(1_732_710_000_000L, updated.lastUpdatedFor(42L))
             assertEquals(setOf("Adultos", "Pruebas"), updated.hiddenCategoriesFor(42L))
+            assertEquals(setOf(7L, 19L), updated.excludedStreamAddonIds)
 
             // Cancelar primer DataStore y reabrir desde el mismo archivo simulando reinicio de app
             scope1.cancel()

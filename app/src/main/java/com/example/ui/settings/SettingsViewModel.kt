@@ -21,6 +21,9 @@ import com.example.data.settings.MediaLanguage
 import com.example.data.settings.PreferredQuality
 import com.example.data.settings.SettingsRepository
 import com.example.data.settings.SubtitleSize
+import com.example.data.settings.TorrentDownloadLimit
+import com.example.data.settings.TorrentMaxCacheSize
+import com.example.data.settings.TorrentUploadLimit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -154,6 +157,36 @@ class SettingsViewModel(
     fun setLowMemoryMode(enabled: Boolean) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepository.setLowMemoryMode(enabled)
+        }
+    }
+
+    fun setTorrentMaxCacheSize(size: TorrentMaxCacheSize) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setTorrentMaxCacheSize(size)
+        }
+    }
+
+    fun setTorrentDownloadLimit(limit: TorrentDownloadLimit) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setTorrentDownloadLimit(limit)
+        }
+    }
+
+    fun setTorrentUploadLimit(limit: TorrentUploadLimit) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setTorrentUploadLimit(limit)
+        }
+    }
+
+    fun setTorrentWifiOnly(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setTorrentWifiOnly(enabled)
+        }
+    }
+
+    fun setTorrentDeleteOnExit(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setTorrentDeleteOnExit(enabled)
         }
     }
 

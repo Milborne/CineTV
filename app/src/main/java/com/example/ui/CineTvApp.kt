@@ -18,22 +18,31 @@ import com.example.R
 import com.example.data.catalog.CatalogFavoriteKey
 import com.example.data.catalog.CatalogItem
 import com.example.data.catalog.CatalogMediaType
+import com.example.data.diagnostics.BreadcrumbLogger
+import com.example.data.diagnostics.BreadcrumbStore
+import com.example.data.diagnostics.CrashDiagnosticsReporter
+import com.example.data.diagnostics.PendingCrashIncident
 import com.example.data.streams.StreamTarget
 import com.example.ui.detail.DetailReturnFocus
 import com.example.ui.detail.MediaDetailScreen
 import com.example.ui.home.CineTvHomeScreen
 import com.example.ui.player.PlayerScreen
+import com.example.ui.settings.CrashDetectedStartupDialog
+import com.example.ui.settings.CrashDiagnosticsScreen
 import com.example.ui.settings.SettingsFocusTarget
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.addons.AddonsManagementScreen
 import com.example.ui.settings.iptv.IptvListsScreen
 import com.example.ui.settings.livetv.HiddenCategoriesScreen
 import com.example.ui.streams.StreamSourcesScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class SettingsSubScreen {
     ADDONS,
     IPTV,
     LIVE_TV_HIDDEN_CATEGORIES,
+    CRASH_DIAGNOSTICS,
 }
 
 private val CatalogItemSaver = listSaver<CatalogItem?, String>(
@@ -116,8 +125,10 @@ fun CineTvApp(
     val defaultPlayerTitle = stringResource(R.string.player_default_title)
     var activeStreamUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var activeStreamTitle by rememberSaveable { mutableStateOf(defaultPlayerTitle) }
+    var activeStreamSubtitle by rememberSaveable { mutableStateOf<String?>(null) }
     var activeStreamRequestHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var activeProgressKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeTorrentFileIdx by rememberSaveable { mutableStateOf<Int?>(null) }
     var activeLiveChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
     var lastPlayedLiveChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
     var returnFocusToChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -144,6 +155,17 @@ fun CineTvApp(
     var openedIptvFromLiveTv by rememberSaveable { mutableStateOf(false) }
     var settingsFocusTarget by rememberSaveable { mutableStateOf(SettingsFocusTarget.QUALITY) }
     var returnFocusToSettings by rememberSaveable { mutableStateOf(false) }
+    var pendingCrashIncident by remember { mutableStateOf<PendingCrashIncident?>(null) }
+
+    // Al iniciar, comprobar una sola vez si hubo un crash nuevo, salida nativa o intento torrent inconcluso.
+    LaunchedEffect(appContext) {
+        val incident = withContext(Dispatchers.IO) {
+            CrashDiagnosticsReporter.detectUnacknowledgedIncident(appContext)
+        }
+        if (incident != null) {
+            pendingCrashIncident = incident
+        }
+    }
 
     // Al abrir la app (sin servicios en segundo plano ni WorkManager), verifica si la lista
     // IPTV por defecto venció según el intervalo elegido y la refresca atómicamente si no hay
@@ -172,8 +194,10 @@ fun CineTvApp(
                 val fromSources = openedPlayerFromSourcePicker
                 val playedSource = lastPlayedSourceId
                 activeStreamUrl = null
+                activeStreamSubtitle = null
                 activeStreamRequestHeaders = emptyMap()
                 activeProgressKey = null
+                activeTorrentFileIdx = null
                 activeLiveChannelId = null
                 openedPlayerFromSourcePicker = false
                 returnFocusToChannelId = channelToRefocus
@@ -184,10 +208,12 @@ fun CineTvApp(
             PlayerScreen(
                 streamUrl = currentUrl,
                 title = activeStreamTitle,
+                subtitle = activeStreamSubtitle,
                 sessionId = playbackSessionId,
                 liveChannelId = activeLiveChannelId,
                 requestHeaders = activeStreamRequestHeaders,
                 progressKey = activeProgressKey,
+                torrentFileIdx = activeTorrentFileIdx,
                 onLiveChannelChanged = { channelId ->
                     lastPlayedLiveChannelId = channelId
                 },
@@ -225,12 +251,35 @@ fun CineTvApp(
                     if (!CatalogFavoriteKey.isCatalogKey(direct.url)) {
                         playbackSessionId += 1L
                         activeStreamTitle = currentStreamTarget.playerHudTitle()
+                        activeStreamSubtitle = formatSeriesSubtitle(currentStreamTarget)
                         activeStreamRequestHeaders = direct.headers
                         activeProgressKey = currentStreamTarget.progressKey()
+                        activeTorrentFileIdx = null
                         activeLiveChannelId = null
                         lastPlayedSourceId = source.id
                         openedPlayerFromSourcePicker = true
                         activeStreamUrl = direct.url
+                    }
+                },
+                onPlayTorrentSource = { source, torrent ->
+                    val magnetUri = torrent.buildMagnetUri(
+                        displayNameFallback = currentStreamTarget.playerHudTitle(),
+                    )
+                    if (!CatalogFavoriteKey.isCatalogKey(magnetUri)) {
+                        BreadcrumbLogger.beginNewTorrentAttempt(
+                            initialStep = BreadcrumbStore.STEP_USER_PICKED_TORRENT,
+                            detail = "origin=source_picker hasFileIdx=${torrent.fileIdx != null}",
+                        )
+                        playbackSessionId += 1L
+                        activeStreamTitle = currentStreamTarget.playerHudTitle()
+                        activeStreamSubtitle = formatSeriesSubtitle(currentStreamTarget)
+                        activeStreamRequestHeaders = emptyMap()
+                        activeProgressKey = currentStreamTarget.progressKey()
+                        activeTorrentFileIdx = torrent.fileIdx
+                        activeLiveChannelId = null
+                        lastPlayedSourceId = source.id
+                        openedPlayerFromSourcePicker = true
+                        activeStreamUrl = magnetUri
                     }
                 },
                 onOpenAddonsSettings = {
@@ -305,6 +354,16 @@ fun CineTvApp(
             )
         }
 
+        isSettingsOpen && activeSettingsSubScreen == SettingsSubScreen.CRASH_DIAGNOSTICS -> {
+            CrashDiagnosticsScreen(
+                onBack = {
+                    settingsFocusTarget = SettingsFocusTarget.CRASH_DIAGNOSTICS
+                    activeSettingsSubScreen = null
+                },
+                modifier = modifier,
+            )
+        }
+
         isSettingsOpen -> {
             SettingsScreen(
                 onBack = {
@@ -323,13 +382,22 @@ fun CineTvApp(
                 onOpenHiddenCategories = {
                     activeSettingsSubScreen = SettingsSubScreen.LIVE_TV_HIDDEN_CATEGORIES
                 },
+                onOpenCrashDiagnostics = {
+                    activeSettingsSubScreen = SettingsSubScreen.CRASH_DIAGNOSTICS
+                },
                 onPlayTorrent = { sourceUri, title ->
                     if (!CatalogFavoriteKey.isCatalogKey(sourceUri)) {
+                        BreadcrumbLogger.beginNewTorrentAttempt(
+                            initialStep = BreadcrumbStore.STEP_USER_PICKED_TORRENT,
+                            detail = "origin=settings_magnet",
+                        )
                         settingsFocusTarget = SettingsFocusTarget.PLAY_MAGNET
                         playbackSessionId += 1L
                         activeStreamTitle = title
+                        activeStreamSubtitle = null
                         activeStreamRequestHeaders = emptyMap()
                         activeProgressKey = null
+                        activeTorrentFileIdx = null
                         activeLiveChannelId = null
                         openedPlayerFromSourcePicker = false
                         activeStreamUrl = sourceUri
@@ -349,6 +417,7 @@ fun CineTvApp(
                     if (!CatalogFavoriteKey.isCatalogKey(channel.streamUrl)) {
                         playbackSessionId += 1L
                         activeStreamTitle = channel.name
+                        activeStreamSubtitle = null
                         activeStreamRequestHeaders = emptyMap()
                         activeProgressKey = null
                         activeLiveChannelId = channel.id
@@ -384,4 +453,32 @@ fun CineTvApp(
             )
         }
     }
+
+    val incident = pendingCrashIncident
+    if (incident != null && currentUrl == null) {
+        CrashDetectedStartupDialog(
+            reasonSummary = incident.summaryReason,
+            onViewDiagnostics = {
+                CrashDiagnosticsReporter.acknowledgeCurrentIncidents(appContext)
+                pendingCrashIncident = null
+                activeDetailItem = null
+                activeStreamTarget = null
+                openedAddonsFromSources = false
+                isSettingsOpen = true
+                settingsFocusTarget = SettingsFocusTarget.CRASH_DIAGNOSTICS
+                activeSettingsSubScreen = SettingsSubScreen.CRASH_DIAGNOSTICS
+            },
+            onDismiss = {
+                CrashDiagnosticsReporter.acknowledgeCurrentIncidents(appContext)
+                pendingCrashIncident = null
+            },
+        )
+    }
+}
+
+private fun formatSeriesSubtitle(target: StreamTarget): String? {
+    if (target.mediaType != CatalogMediaType.SERIES) return null
+    val season = target.season ?: return null
+    val episode = target.episode ?: return null
+    return "Temporada $season • Episodio $episode"
 }

@@ -374,6 +374,8 @@ fun PerformanceSettingsSection(
 @Composable
 fun AboutSettingsSection(
     appVersion: String,
+    crashDiagnosticsFocusRequester: FocusRequester? = null,
+    onOpenCrashDiagnostics: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -395,6 +397,19 @@ fun AboutSettingsSection(
             highlightBadge = true,
             testTag = "setting_about_version",
         )
+
+        if (onOpenCrashDiagnostics != null) {
+            SettingsRowDivider()
+
+            SettingSelectorRow(
+                title = stringResource(R.string.settings_about_crash_diagnostics_title),
+                subtitle = stringResource(R.string.settings_about_crash_diagnostics_subtitle),
+                currentValue = stringResource(R.string.settings_about_crash_diagnostics_action),
+                onClick = onOpenCrashDiagnostics,
+                testTag = "setting_about_crash_diagnostics",
+                focusRequester = crashDiagnosticsFocusRequester,
+            )
+        }
 
         SettingsRowDivider()
 
@@ -486,6 +501,47 @@ fun DeviceDiagnosticsBlock(
             value = tvLabel,
             highlightValue = diagnostics.isTelevision,
             testTag = "diag_tv_detected",
+        )
+
+        val videoCaps = diagnostics.videoCapabilities
+        Text(
+            text = stringResource(R.string.settings_about_diag_video_codecs_title),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .testTag("diag_video_codecs_header"),
+        )
+        DiagnosticMetricRow(
+            label = stringResource(R.string.settings_about_diag_codec_h264),
+            value = videoCaps.h264.formatCompactSummary(),
+            highlightValue = videoCaps.h264.hasHardwareDecoder,
+            testTag = "diag_codec_h264",
+        )
+        DiagnosticMetricRow(
+            label = stringResource(R.string.settings_about_diag_codec_hevc),
+            value = videoCaps.hevc.formatCompactSummary(),
+            highlightValue = videoCaps.hevc.hasHardwareDecoder,
+            testTag = "diag_codec_hevc",
+        )
+        DiagnosticMetricRow(
+            label = stringResource(R.string.settings_about_diag_codec_vp9),
+            value = videoCaps.vp9.formatCompactSummary(),
+            highlightValue = videoCaps.vp9.hasHardwareDecoder,
+            testTag = "diag_codec_vp9",
+        )
+        DiagnosticMetricRow(
+            label = stringResource(R.string.settings_about_diag_codec_av1),
+            value = videoCaps.av1.formatCompactSummary(),
+            highlightValue = videoCaps.av1.hasHardwareDecoder,
+            testTag = "diag_codec_av1",
+        )
+        DiagnosticMetricRow(
+            label = stringResource(R.string.settings_about_diag_codec_dv),
+            value = videoCaps.formatDolbyVisionSummary(),
+            highlightValue = videoCaps.hasHardwareDolbyVisionDecoder,
+            testTag = "diag_codec_dolby_vision",
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,8 +26,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,10 +43,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,6 +68,7 @@ import com.example.ui.util.tvOverscanSafePadding
  * Overlay de estado en español durante la búsqueda de pares y descarga inicial del buffer
  * de un torrent, completamente navegable con D-Pad.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TorrentStatusOverlay(
     statusLabel: String,
@@ -68,10 +77,15 @@ fun TorrentStatusOverlay(
     downloadRateBytesPerSec: Long,
     bufferProgressPercent: Int?,
     onCancel: () -> Unit,
+    isSlowDownload: Boolean = false,
+    onKeepWaiting: () -> Unit = {},
+    onChooseAnotherSource: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
     val cancelFocusRequester = remember { FocusRequester() }
+    val keepWaitingFocusRequester = remember { FocusRequester() }
+    val chooseSourceFocusRequester = remember { FocusRequester() }
     val cancelInteraction = remember { MutableInteractionSource() }
     val isCancelFocused by cancelInteraction.collectIsFocusedAsState()
     val isCancelHovered by cancelInteraction.collectIsHoveredAsState()
@@ -80,8 +94,9 @@ fun TorrentStatusOverlay(
         TorrentErrorMapper.formatSpeedBytesPerSec(downloadRateBytesPerSec)
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { cancelFocusRequester.requestFocus() }
+    LaunchedEffect(isSlowDownload) {
+        val target = if (isSlowDownload) keepWaitingFocusRequester else cancelFocusRequester
+        runCatching { target.requestFocus() }
     }
 
     val isTelevision = rememberIsTelevisionDevice()
@@ -99,7 +114,7 @@ fun TorrentStatusOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 540.dp)
+                .widthIn(max = 580.dp)
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.5.dp, extendedColors.divider, cardShape)
@@ -190,56 +205,235 @@ fun TorrentStatusOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            if (isSlowDownload) {
+                Spacer(modifier = Modifier.height(18.dp))
+                val warningColor = Color(0xFFFFB74D)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(warningColor.copy(alpha = 0.14f))
+                        .border(1.dp, warningColor.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("torrent_slow_download_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = warningColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.torrent_slow_download_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = warningColor,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = stringResource(R.string.torrent_slow_download_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
-            val buttonShape = RoundedCornerShape(12.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .focusRequester(cancelFocusRequester)
-                    .testTag("torrent_cancel_button")
-                    .clip(buttonShape)
-                    .background(
-                        when {
-                            isCancelFocused -> extendedColors.tabFocusedContainer
-                            isCancelHovered -> extendedColors.tabHoveredContainer
-                            else -> MaterialTheme.colorScheme.surfaceVariant
+                Spacer(modifier = Modifier.height(16.dp))
+
+                val keepInteraction = remember { MutableInteractionSource() }
+                val isKeepFocused by keepInteraction.collectIsFocusedAsState()
+                val isKeepHovered by keepInteraction.collectIsHoveredAsState()
+
+                val altInteraction = remember { MutableInteractionSource() }
+                val isAltFocused by altInteraction.collectIsFocusedAsState()
+                val isAltHovered by altInteraction.collectIsHoveredAsState()
+                val btnShape = RoundedCornerShape(12.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .focusRequester(keepWaitingFocusRequester)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = chooseSourceFocusRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
+                            .testTag("torrent_slow_keep_waiting_button")
+                            .clip(btnShape)
+                            .background(
+                                when {
+                                    isKeepFocused -> MaterialTheme.colorScheme.primary
+                                    isKeepHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+                                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
+                                },
+                            )
+                            .border(
+                                width = if (isKeepFocused) 2.5.dp else 1.dp,
+                                color = if (isKeepFocused) extendedColors.focusHalo else MaterialTheme.colorScheme.primary,
+                                shape = btnShape,
+                            )
+                            .hoverable(keepInteraction)
+                            .clickable(
+                                interactionSource = keepInteraction,
+                                indication = ripple(color = MaterialTheme.colorScheme.onPrimary),
+                                role = Role.Button,
+                                onClick = onKeepWaiting,
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.HourglassTop,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.torrent_slow_download_keep_waiting),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .focusRequester(chooseSourceFocusRequester)
+                            .focusProperties {
+                                left = keepWaitingFocusRequester
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
+                            .testTag(
+                                if (onChooseAnotherSource != null) {
+                                    "torrent_slow_choose_source_button"
+                                } else {
+                                    "torrent_cancel_button"
+                                },
+                            )
+                            .clip(btnShape)
+                            .background(
+                                when {
+                                    isAltFocused -> extendedColors.tabFocusedContainer
+                                    isAltHovered -> extendedColors.tabHoveredContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                            )
+                            .border(
+                                width = if (isAltFocused) 2.5.dp else 1.dp,
+                                color = if (isAltFocused) extendedColors.focusRing else extendedColors.divider,
+                                shape = btnShape,
+                            )
+                            .hoverable(altInteraction)
+                            .clickable(
+                                interactionSource = altInteraction,
+                                indication = ripple(color = MaterialTheme.colorScheme.primary),
+                                role = Role.Button,
+                                onClick = { (onChooseAnotherSource ?: onCancel).invoke() },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (onChooseAnotherSource != null) {
+                                Icons.AutoMirrored.Filled.List
+                            } else {
+                                Icons.AutoMirrored.Filled.ArrowBack
+                            },
+                            contentDescription = null,
+                            tint = if (isAltFocused) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(
+                                if (onChooseAnotherSource != null) {
+                                    R.string.player_choose_another_source
+                                } else {
+                                    R.string.dialog_cancel
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(22.dp))
+
+                val buttonShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .focusRequester(cancelFocusRequester)
+                        .testTag("torrent_cancel_button")
+                        .clip(buttonShape)
+                        .background(
+                            when {
+                                isCancelFocused -> extendedColors.tabFocusedContainer
+                                isCancelHovered -> extendedColors.tabHoveredContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .border(
+                            width = if (isCancelFocused) 2.5.dp else 1.dp,
+                            color = if (isCancelFocused) extendedColors.focusRing else extendedColors.divider,
+                            shape = buttonShape,
+                        )
+                        .hoverable(cancelInteraction)
+                        .clickable(
+                            interactionSource = cancelInteraction,
+                            indication = ripple(color = MaterialTheme.colorScheme.primary),
+                            role = Role.Button,
+                            onClick = onCancel,
+                        )
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = if (isCancelFocused) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
                         },
+                        modifier = Modifier.size(20.dp),
                     )
-                    .border(
-                        width = if (isCancelFocused) 2.5.dp else 1.dp,
-                        color = if (isCancelFocused) extendedColors.focusRing else extendedColors.divider,
-                        shape = buttonShape,
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.dialog_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    .hoverable(cancelInteraction)
-                    .clickable(
-                        interactionSource = cancelInteraction,
-                        indication = ripple(color = MaterialTheme.colorScheme.primary),
-                        role = Role.Button,
-                        onClick = onCancel,
-                    )
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
-                    tint = if (isCancelFocused) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.dialog_cancel),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -536,5 +730,124 @@ private fun TorrentMetricChip(
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+/**
+ * Diálogo modal navegable con D-Pad mostrado cuando "Solo Wi-Fi" está activo y el dispositivo
+ * está conectado únicamente por datos móviles.
+ */
+@Composable
+fun TorrentWifiOnlyDialog(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val okFocusRequester = remember { FocusRequester() }
+    val okInteraction = remember { MutableInteractionSource() }
+    val isFocused by okInteraction.collectIsFocusedAsState()
+    val isHovered by okInteraction.collectIsHoveredAsState()
+    val isTelevision = rememberIsTelevisionDevice()
+
+    BackHandler(onBack = onDismiss)
+
+    LaunchedEffect(Unit) {
+        runCatching { okFocusRequester.requestFocus() }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.86f))
+            .tvOverscanSafePadding(isTelevision)
+            .padding(24.dp)
+            .testTag("torrent_wifi_only_dialog"),
+        contentAlignment = Alignment.Center,
+    ) {
+        val cardShape = RoundedCornerShape(18.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .clip(cardShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.5.dp, extendedColors.focusRing.copy(alpha = 0.6f), cardShape)
+                .padding(horizontal = 28.dp, vertical = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.WifiOff,
+                    contentDescription = stringResource(R.string.cd_torrent_wifi_only_icon),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = stringResource(R.string.torrent_wifi_only_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = stringResource(R.string.torrent_wifi_only_dialog_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            val btnShape = RoundedCornerShape(12.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .focusRequester(okFocusRequester)
+                    .testTag("torrent_wifi_only_ok_button")
+                    .clip(btnShape)
+                    .background(
+                        when {
+                            isFocused -> MaterialTheme.colorScheme.primary
+                            isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        },
+                    )
+                    .border(
+                        width = if (isFocused) 2.5.dp else 1.dp,
+                        color = if (isFocused) extendedColors.focusHalo else MaterialTheme.colorScheme.primary,
+                        shape = btnShape,
+                    )
+                    .hoverable(okInteraction)
+                    .clickable(
+                        interactionSource = okInteraction,
+                        indication = ripple(color = MaterialTheme.colorScheme.onPrimary),
+                        role = Role.Button,
+                        onClick = onDismiss,
+                    )
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.torrent_wifi_only_dialog_ok),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
     }
 }

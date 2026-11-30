@@ -50,15 +50,29 @@ sealed interface TorrentFileSelectionResult {
 
 enum class TorrentErrorType {
     NO_NETWORK,
+    WIFI_ONLY_BLOCKED,
     INSUFFICIENT_STORAGE,
     LOW_MEMORY,
     NO_PEERS,
+    NO_SOURCES_TIMEOUT,
+    METADATA_TIMEOUT,
+    DOWNLOAD_STALLED,
+    NO_DIRECT_VIDEO,
     UNSUPPORTED_FILE,
     INVALID_SOURCE,
     TORRENT_DOWNLOAD_FAILED,
     SEEK_TIMEOUT,
     NATIVE_ENGINE_ERROR,
     UNKNOWN,
+}
+
+sealed interface TorrentPlayableSelectionOutcome {
+    data class Selected(val file: TorrentVideoFile) : TorrentPlayableSelectionOutcome
+
+    data class NoDirectVideo(
+        val hasArchivesOrDiscStructure: Boolean,
+        val reason: String,
+    ) : TorrentPlayableSelectionOutcome
 }
 
 interface TorrentPieceAccess {
@@ -291,9 +305,7 @@ object TorrentSourceParser {
                 }
 
                 "tr" -> {
-                    if (decodedValue.isNotBlank()) {
-                        trackers.add(decodedValue.trim())
-                    }
+                    sanitizeTrackerUrl(decodedValue)?.let { trackers.add(it) }
                 }
 
                 "so" -> {
@@ -319,6 +331,68 @@ object TorrentSourceParser {
                 preferredFileIndex = preferredFileIndex,
             ),
         )
+    }
+
+    /**
+     * Limpia y valida una URL de tracker (descarta esquemas no soportados, espacios o caracteres
+     * de control que podrían hacer fallar al parser nativo de magnets).
+     */
+    fun sanitizeTrackerUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val withoutPrefix = if (trimmed.startsWith("tracker:", ignoreCase = true)) {
+            trimmed.substring("tracker:".length).trim()
+        } else {
+            trimmed
+        }
+        if (withoutPrefix.isEmpty() || withoutPrefix.length > 512) return null
+        if (withoutPrefix.any { it.isWhitespace() || it.isISOControl() }) return null
+        val lower = withoutPrefix.lowercase(Locale.ROOT)
+        val schemePrefix = when {
+            lower.startsWith("udp://") -> "udp://"
+            lower.startsWith("http://") -> "http://"
+            lower.startsWith("https://") -> "https://"
+            lower.startsWith("ws://") -> "ws://"
+            lower.startsWith("wss://") -> "wss://"
+            else -> return null
+        }
+        val authority = withoutPrefix.substring(schemePrefix.length).substringBefore('/').substringBefore('?')
+        val host = authority.substringBefore(':').trim()
+        if (host.isEmpty() || host.contains('@')) return null
+        return withoutPrefix
+    }
+
+    /**
+     * Reconstruye un enlace magnet canónico y limpio (xt válido, dn codificado y únicamente
+     * trackers válidos) para entregar a `libtorrent.parse_magnet_uri` sin parámetros corruptos.
+     */
+    fun buildCanonicalMagnetUri(
+        magnet: TorrentInput.Magnet,
+        fallbackTrackers: List<String> = emptyList(),
+    ): String {
+        val cleanHash = magnet.infoHashHex.trim().lowercase(Locale.ROOT)
+        val xtPart = if (cleanHash.length == 64 && HEX_64_REGEX.matches(cleanHash)) {
+            "xt=urn:btmh:1220$cleanHash"
+        } else {
+            "xt=urn:btih:$cleanHash"
+        }
+        val parts = mutableListOf(xtPart)
+        val cleanName = magnet.displayName
+            ?.trim()
+            ?.filterNot { it.isISOControl() }
+            ?.take(200)
+            ?.takeIf { it.isNotEmpty() }
+        if (cleanName != null) {
+            parts.add("dn=${URLEncoder.encode(cleanName, StandardCharsets.UTF_8.name())}")
+        }
+        val validTrackers = magnet.trackers
+            .mapNotNull(::sanitizeTrackerUrl)
+            .distinct()
+            .ifEmpty { fallbackTrackers.mapNotNull(::sanitizeTrackerUrl).distinct() }
+        validTrackers.forEach { tracker ->
+            parts.add("tr=${URLEncoder.encode(tracker, StandardCharsets.UTF_8.name())}")
+        }
+        return "magnet:?${parts.joinToString("&")}"
     }
 
     private fun parseTorrentUrl(rawUrl: String): TorrentParseResult {
@@ -401,25 +475,113 @@ object TorrentFileSelector {
         "3gp",
     )
 
+    private val ARCHIVE_OR_DISC_EXTENSIONS = setOf(
+        "rar",
+        "zip",
+        "7z",
+        "tar",
+        "gz",
+        "bz2",
+        "xz",
+        "iso",
+        "img",
+        "bin",
+        "cue",
+        "mdf",
+        "mds",
+        "nrg",
+        "ifo",
+        "bup",
+        "vob",
+    )
+
+    private val NON_VIDEO_IGNORED_EXTENSIONS = setOf(
+        "exe",
+        "msi",
+        "apk",
+        "bat",
+        "cmd",
+        "sh",
+        "nfo",
+        "txt",
+        "md",
+        "jpg",
+        "jpeg",
+        "png",
+        "gif",
+        "webp",
+        "bmp",
+        "srt",
+        "ass",
+        "ssa",
+        "sub",
+        "idx",
+        "vtt",
+        "sup",
+        "sfv",
+        "par",
+        "par2",
+        "m3u",
+        "url",
+        "lnk",
+        "pdf",
+    )
+
+    private val SPLIT_RAR_EXT_REGEX = Regex("^r\\d{2,3}$")
+    private val DISC_STRUCTURE_SEGMENTS = setOf("bdmv", "video_ts", "certificate", "audio_ts")
+
     private const val MIN_SIGNIFICANT_VIDEO_BYTES = 5L * 1024L * 1024L // 5 MB
     private const val MULTI_CANDIDATE_MIN_BYTES = 50L * 1024L * 1024L // 50 MB
     private const val DOMINANT_MAIN_VIDEO_RATIO = 0.75
     private const val SUBSTANTIAL_SECONDARY_RATIO = 0.20
 
-    fun isSupportedVideoFile(fileNameOrPath: String): Boolean {
-        val ext = fileNameOrPath
+    private fun extractExtension(fileNameOrPath: String): String {
+        val fileName = fileNameOrPath
             .substringAfterLast('/')
             .substringAfterLast('\\')
-            .substringAfterLast('.', "")
-            .lowercase(Locale.ROOT)
+        return if (fileName.contains('.')) {
+            fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        } else {
+            ""
+        }
+    }
+
+    fun isDiscStructurePath(fileNameOrPath: String): Boolean {
+        val segments = fileNameOrPath
+            .replace('\\', '/')
+            .split('/')
+            .map { it.trim().lowercase(Locale.ROOT) }
+        return segments.any { it in DISC_STRUCTURE_SEGMENTS }
+    }
+
+    fun isArchiveOrDiscFile(fileNameOrPath: String): Boolean {
+        if (isDiscStructurePath(fileNameOrPath)) return true
+        val ext = extractExtension(fileNameOrPath)
+        return ext in ARCHIVE_OR_DISC_EXTENSIONS || SPLIT_RAR_EXT_REGEX.matches(ext)
+    }
+
+    fun isSupportedVideoFile(fileNameOrPath: String): Boolean {
+        if (isDiscStructurePath(fileNameOrPath)) return false
+        val ext = extractExtension(fileNameOrPath)
+        if (ext.isEmpty()) return false
+        if (ext in ARCHIVE_OR_DISC_EXTENSIONS ||
+            ext in NON_VIDEO_IGNORED_EXTENSIONS ||
+            SPLIT_RAR_EXT_REGEX.matches(ext)
+        ) {
+            return false
+        }
         return ext in SUPPORTED_VIDEO_EXTENSIONS
     }
 
-    private fun isLikelySampleOrExtra(file: TorrentVideoFile): Boolean {
-        val normalized = file.path.lowercase(Locale.ROOT)
-        return normalized.contains("sample") ||
-            normalized.contains("trailer") ||
-            normalized.contains("rarbg.com")
+    fun isSampleOrExtraFile(file: TorrentVideoFile): Boolean {
+        val normalizedPath = file.path.replace('\\', '/').lowercase(Locale.ROOT)
+        val normalizedName = file.name.lowercase(Locale.ROOT)
+        return normalizedPath.contains("sample") ||
+            normalizedName.contains("sample") ||
+            normalizedPath.contains("trailer") ||
+            normalizedName.contains("trailer") ||
+            normalizedPath.contains("rarbg.com") ||
+            normalizedName.contains("rarbg.com")
     }
 
     /**
@@ -435,8 +597,11 @@ object TorrentFileSelector {
         files: List<TorrentVideoFile>,
         preferredFileIndex: Int? = null,
     ): TorrentFileSelectionResult {
-        val videoFiles = files
-            .filter { it.sizeBytes > 0L && isSupportedVideoFile(it.name.ifBlank { it.path }) }
+        val videoFiles = files.filter { file ->
+            file.sizeBytes > 0L &&
+                isSupportedVideoFile(file.path.ifBlank { file.name }) &&
+                !isSampleOrExtraFile(file)
+        }
 
         if (videoFiles.isEmpty()) {
             return TorrentFileSelectionResult.NoSupportedVideo
@@ -456,20 +621,20 @@ object TorrentFileSelector {
         val sortedBySizeDesc = videoFiles.sortedByDescending { it.sizeBytes }
         val largest = sortedBySizeDesc.first()
 
-        // Filtrar muestras o clips diminutos cuando existe un video grande real
-        val nonSampleVideos = sortedBySizeDesc.filterNot { candidate ->
+        // Filtrar clips diminutos cuando existe un video grande real
+        val significantVideos = sortedBySizeDesc.filterNot { candidate ->
             candidate.index != largest.index &&
-                (isLikelySampleOrExtra(candidate) ||
-                    (largest.sizeBytes >= MULTI_CANDIDATE_MIN_BYTES && candidate.sizeBytes < MIN_SIGNIFICANT_VIDEO_BYTES))
+                largest.sizeBytes >= MULTI_CANDIDATE_MIN_BYTES &&
+                candidate.sizeBytes < MIN_SIGNIFICANT_VIDEO_BYTES
         }
 
-        if (nonSampleVideos.size <= 1) {
+        if (significantVideos.size <= 1) {
             return TorrentFileSelectionResult.AutoSelected(largest)
         }
 
-        val totalBytes = nonSampleVideos.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+        val totalBytes = significantVideos.sumOf { it.sizeBytes }.coerceAtLeast(1L)
         val largestShare = largest.sizeBytes.toDouble() / totalBytes.toDouble()
-        val secondLargest = nonSampleVideos[1]
+        val secondLargest = significantVideos[1]
         val secondRatioToLargest = secondLargest.sizeBytes.toDouble() / largest.sizeBytes.toDouble()
 
         val isSingleDominantVideo =
@@ -479,12 +644,201 @@ object TorrentFileSelector {
         return if (isSingleDominantVideo) {
             TorrentFileSelectionResult.AutoSelected(largest)
         } else {
-            val orderedForDisplay = nonSampleVideos.sortedWith(
+            val orderedForDisplay = significantVideos.sortedWith(
                 compareBy<TorrentVideoFile> { it.name.lowercase(Locale.ROOT) }
                     .thenByDescending { it.sizeBytes },
             )
             TorrentFileSelectionResult.RequiresUserChoice(orderedForDisplay)
         }
+    }
+
+    /**
+     * Selección automática para streaming directo (Paso 7E):
+     * - Ignora archivos no-video, comprimidos (rar/zip/7z/iso/img), estructuras de disco
+     *   (BDMV/VIDEO_TS) y archivos "sample" (incluso si [preferredFileIndex] apunta a ellos).
+     * - Si no queda ningún archivo de video directo reproducible, devuelve
+     *   [TorrentPlayableSelectionOutcome.NoDirectVideo] indicando si contenía archivos
+     *   comprimidos o imagen de disco.
+     */
+    fun selectPlayableVideoOutcome(
+        files: List<TorrentVideoFile>,
+        preferredFileIndex: Int? = null,
+    ): TorrentPlayableSelectionOutcome {
+        if (files.isEmpty()) {
+            return TorrentPlayableSelectionOutcome.NoDirectVideo(
+                hasArchivesOrDiscStructure = false,
+                reason = "empty_file_list",
+            )
+        }
+
+        val hasArchivesOrDisc = files.any { file ->
+            isArchiveOrDiscFile(file.path.ifBlank { file.name })
+        }
+
+        val directPlayableVideos = files.filter { file ->
+            file.sizeBytes > 0L &&
+                isSupportedVideoFile(file.path.ifBlank { file.name }) &&
+                !isSampleOrExtraFile(file)
+        }
+
+        if (directPlayableVideos.isEmpty()) {
+            val reason = when {
+                files.any { isDiscStructurePath(it.path.ifBlank { it.name }) } -> "disc_bdmv_or_video_ts"
+                hasArchivesOrDisc -> "archive_or_iso"
+                files.any { isSampleOrExtraFile(it) } -> "only_sample_files"
+                else -> "no_supported_video"
+            }
+            return TorrentPlayableSelectionOutcome.NoDirectVideo(
+                hasArchivesOrDiscStructure = hasArchivesOrDisc,
+                reason = reason,
+            )
+        }
+
+        if (preferredFileIndex != null) {
+            val preferred = directPlayableVideos.firstOrNull { it.index == preferredFileIndex }
+            if (preferred != null) {
+                return TorrentPlayableSelectionOutcome.Selected(preferred)
+            }
+        }
+
+        val largest = directPlayableVideos.maxByOrNull { it.sizeBytes }
+            ?: return TorrentPlayableSelectionOutcome.NoDirectVideo(
+                hasArchivesOrDiscStructure = hasArchivesOrDisc,
+                reason = "no_supported_video",
+            )
+        return TorrentPlayableSelectionOutcome.Selected(largest)
+    }
+
+    fun selectPlayableVideoFile(
+        files: List<TorrentVideoFile>,
+        preferredFileIndex: Int? = null,
+    ): TorrentVideoFile? {
+        return when (val outcome = selectPlayableVideoOutcome(files, preferredFileIndex)) {
+            is TorrentPlayableSelectionOutcome.Selected -> outcome.file
+            is TorrentPlayableSelectionOutcome.NoDirectVideo -> null
+        }
+    }
+
+    /**
+     * Genera una máscara de prioridades donde todos los archivos no seleccionados quedan en 0
+     * (no descargar) y únicamente [selectedFileIndex] recibe prioridad activa (1).
+     */
+    fun buildFilePriorityMask(
+        totalFiles: Int,
+        selectedFileIndex: Int,
+    ): IntArray {
+        val safeTotal = totalFiles.coerceAtLeast(0)
+        return IntArray(safeTotal) { idx -> if (idx == selectedFileIndex) 1 else 0 }
+    }
+}
+
+/**
+ * Planificador determinista y testeable de prioridades de piezas para streaming secuencial:
+ * - Al iniciar, prioriza los primeros ~8 MB y los últimos ~4 MB del archivo seleccionado
+ *   (átomo `moov` de MP4 al final, `Cues` de MKV e índices de AVI/TS).
+ * - Al hacer seek, eleva con máxima prioridad y deadlines más cortos las piezas del destino
+ *   y mantiene la ventana secuencial hacia adelante.
+ */
+data class TorrentPiecePriorityPlan(
+    val headPieces: IntRange,
+    val tailPieces: IntRange,
+    val urgentPieces: IntRange,
+    val windowPieces: IntRange,
+    val pieceDeadlinesMs: Map<Int, Int>,
+)
+
+object TorrentPiecePriorityPlanner {
+    const val HEAD_PRIORITY_BYTES: Long = 8L * 1024L * 1024L // ~8 MB
+    const val TAIL_PRIORITY_BYTES: Long = 4L * 1024L * 1024L // ~4 MB
+    const val DEADLINE_STEP_MS: Int = 1_000
+    const val TAIL_INITIAL_DEADLINE_BASE_MS: Int = 3_000
+    private const val MAX_URGENT_DEADLINE_PIECES: Int = 4
+    private const val MAX_TAIL_DEADLINE_PIECES: Int = 2
+
+    fun planForPlaybackPosition(
+        firstPieceIndex: Int,
+        lastPieceIndex: Int,
+        pieceLengthBytes: Int,
+        targetPieceIndex: Int,
+        readAheadWindowBytes: Long,
+        headPriorityBytes: Long = HEAD_PRIORITY_BYTES,
+        tailPriorityBytes: Long = TAIL_PRIORITY_BYTES,
+        includeInitialHeadAndTail: Boolean = true,
+    ): TorrentPiecePriorityPlan {
+        val safeFirst = firstPieceIndex.coerceAtLeast(0)
+        val safeLast = lastPieceIndex.coerceAtLeast(safeFirst)
+        val safePieceLen = pieceLengthBytes.coerceAtLeast(16 * 1024).toLong()
+        val clampedTarget = targetPieceIndex.coerceIn(safeFirst, safeLast)
+
+        val headPieceCount = kotlin.math.ceil(headPriorityBytes.toDouble() / safePieceLen.toDouble())
+            .toInt()
+            .coerceAtLeast(1)
+        val tailPieceCount = kotlin.math.ceil(tailPriorityBytes.toDouble() / safePieceLen.toDouble())
+            .toInt()
+            .coerceAtLeast(1)
+        val windowPieceCount = kotlin.math.ceil(readAheadWindowBytes.toDouble() / safePieceLen.toDouble())
+            .toInt()
+            .coerceAtLeast(headPieceCount)
+
+        val headEnd = (safeFirst + headPieceCount - 1).coerceAtMost(safeLast)
+        val headRange = safeFirst..headEnd
+
+        val tailStart = (safeLast - tailPieceCount + 1).coerceAtLeast(safeFirst)
+        val tailRange = tailStart..safeLast
+
+        val urgentEnd = (clampedTarget + headPieceCount - 1).coerceAtMost(safeLast)
+        val urgentRange = clampedTarget..urgentEnd
+
+        val windowEnd = (clampedTarget + windowPieceCount - 1).coerceAtMost(safeLast)
+        val windowRange = clampedTarget..windowEnd
+
+        val deadlines = linkedMapOf<Int, Int>()
+        // 1. Plazos escalonados realistas en las piezas más urgentes (evita modo pánico en WiFi lenta).
+        var currentDeadline = 0
+        var urgentCount = 0
+        for (p in urgentRange) {
+            if (urgentCount >= MAX_URGENT_DEADLINE_PIECES) break
+            deadlines[p] = currentDeadline
+            currentDeadline += DEADLINE_STEP_MS
+            urgentCount++
+        }
+
+        // 2. Cola (~4 MB, priorizando últimas piezas de índice moov/Cues) al iniciar.
+        if (includeInitialHeadAndTail) {
+            var tailDeadline = TAIL_INITIAL_DEADLINE_BASE_MS
+            var tailCount = 0
+            for (p in tailRange.reversed()) {
+                if (tailCount >= MAX_TAIL_DEADLINE_PIECES) break
+                if (p !in deadlines) {
+                    deadlines[p] = tailDeadline
+                    tailDeadline += DEADLINE_STEP_MS
+                    tailCount++
+                }
+            }
+            // Incluir el inicio de tailRange si es pequeño (p. ej. 2 piezas) para que el plan
+            // siga cubriendo los extremos críticos del contenedor.
+            if (tailRange.first !in deadlines && tailRange.count() <= MAX_TAIL_DEADLINE_PIECES + 2) {
+                deadlines[tailRange.first] = tailDeadline
+            }
+            var headDeadline = TAIL_INITIAL_DEADLINE_BASE_MS
+            var headCount = 0
+            for (p in headRange) {
+                if (headCount >= MAX_URGENT_DEADLINE_PIECES) break
+                if (p !in deadlines) {
+                    deadlines[p] = headDeadline
+                    headDeadline += DEADLINE_STEP_MS
+                    headCount++
+                }
+            }
+        }
+
+        return TorrentPiecePriorityPlan(
+            headPieces = headRange,
+            tailPieces = tailRange,
+            urgentPieces = urgentRange,
+            windowPieces = windowRange,
+            pieceDeadlinesMs = deadlines,
+        )
     }
 }
 
@@ -493,12 +847,22 @@ object TorrentErrorMapper {
     fun messageFor(type: TorrentErrorType): String = when (type) {
         TorrentErrorType.NO_NETWORK ->
             "Sin conexión a internet. Verifica tu red e intenta de nuevo."
+        TorrentErrorType.WIFI_ONLY_BLOCKED ->
+            "La opción «Solo Wi-Fi» está activada. Conéctate a Wi-Fi o Ethernet, o desactívala en Configuración > Torrents."
         TorrentErrorType.INSUFFICIENT_STORAGE ->
             "Espacio de almacenamiento insuficiente para reproducir este torrent."
         TorrentErrorType.LOW_MEMORY ->
             "Memoria insuficiente en el dispositivo para reproducir este torrent."
         TorrentErrorType.NO_PEERS ->
             "No se encontraron pares disponibles para este torrent."
+        TorrentErrorType.NO_SOURCES_TIMEOUT ->
+            "Sin fuentes disponibles"
+        TorrentErrorType.METADATA_TIMEOUT ->
+            "No se pudo obtener la información del torrent (sin pares)"
+        TorrentErrorType.DOWNLOAD_STALLED ->
+            "La descarga se detuvo"
+        TorrentErrorType.NO_DIRECT_VIDEO ->
+            "Este torrent no contiene un video directo"
         TorrentErrorType.UNSUPPORTED_FILE ->
             "Este torrent no contiene un archivo de video compatible."
         TorrentErrorType.INVALID_SOURCE ->
@@ -513,24 +877,55 @@ object TorrentErrorMapper {
             "Ocurrió un error al reproducir el torrent. Intenta nuevamente."
     }
 
+    fun engineFailureMessage(shortReason: String): String {
+        val clean = shortReason.trim().ifBlank { "error interno inesperado" }
+        return "El motor de torrents falló: $clean"
+    }
+
+    fun shortReasonForThrowable(error: Throwable): String = when (error) {
+        is UnsatisfiedLinkError -> "librería nativa no compatible"
+        is ExceptionInInitializerError -> "error de inicialización nativa"
+        is LinkageError -> "error de enlace nativo"
+        is OutOfMemoryError -> "memoria insuficiente"
+        is IllegalArgumentException -> "enlace magnet o parámetros inválidos"
+        is SecurityException -> "permiso denegado"
+        is java.io.IOException -> {
+            val msg = error.message.orEmpty().lowercase(Locale.ROOT)
+            when {
+                msg.contains("enospc") || msg.contains("no space") || msg.contains("disk full") ->
+                    "sin espacio en disco"
+                msg.contains("read-only") || msg.contains("permission") || msg.contains("escribir") ->
+                    "almacenamiento temporal no escribible"
+                else -> "error de almacenamiento o red"
+            }
+        }
+        else -> error::class.java.simpleName.takeIf { it.isNotBlank() } ?: "error interno"
+    }
+
     fun mapThrowable(error: Throwable): Pair<TorrentErrorType, String> {
         val message = error.message.orEmpty().lowercase(Locale.ROOT)
-        val type = when {
-            error is TorrentSeekTimeoutException -> TorrentErrorType.SEEK_TIMEOUT
-            error is OutOfMemoryError -> TorrentErrorType.LOW_MEMORY
-            error is UnsatisfiedLinkError -> TorrentErrorType.NATIVE_ENGINE_ERROR
+        return when {
+            error is TorrentSeekTimeoutException ->
+                TorrentErrorType.SEEK_TIMEOUT to messageFor(TorrentErrorType.SEEK_TIMEOUT)
+            error is OutOfMemoryError ->
+                TorrentErrorType.LOW_MEMORY to messageFor(TorrentErrorType.LOW_MEMORY)
+            error is UnsatisfiedLinkError || error is ExceptionInInitializerError || error is LinkageError ->
+                TorrentErrorType.NATIVE_ENGINE_ERROR to engineFailureMessage(shortReasonForThrowable(error))
             error is java.net.UnknownHostException ||
                 error is java.net.ConnectException ||
-                error is java.net.NoRouteToHostException -> TorrentErrorType.NO_NETWORK
+                error is java.net.NoRouteToHostException ->
+                TorrentErrorType.NO_NETWORK to messageFor(TorrentErrorType.NO_NETWORK)
             message.contains("enospc") ||
                 message.contains("no space left") ||
-                message.contains("disk full") -> TorrentErrorType.INSUFFICIENT_STORAGE
+                message.contains("disk full") ->
+                TorrentErrorType.INSUFFICIENT_STORAGE to messageFor(TorrentErrorType.INSUFFICIENT_STORAGE)
             message.contains("unknownhost") ||
                 message.contains("network is unreachable") ||
-                message.contains("no route to host") -> TorrentErrorType.NO_NETWORK
-            else -> TorrentErrorType.UNKNOWN
+                message.contains("no route to host") ->
+                TorrentErrorType.NO_NETWORK to messageFor(TorrentErrorType.NO_NETWORK)
+            else ->
+                TorrentErrorType.UNKNOWN to engineFailureMessage(shortReasonForThrowable(error))
         }
-        return type to messageFor(type)
     }
 
     fun formatSpeedBytesPerSec(bytesPerSec: Long): String {

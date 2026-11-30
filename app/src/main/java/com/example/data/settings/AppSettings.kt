@@ -79,6 +79,56 @@ enum class IptvAutoUpdateInterval(
     }
 }
 
+enum class TorrentMaxCacheSize(
+    val storageValue: String,
+    val maxBytes: Long,
+    @StringRes val labelRes: Int,
+) {
+    MB_512("512mb", 512L * 1024L * 1024L, R.string.settings_torrent_cache_512mb),
+    GB_1("1gb", 1024L * 1024L * 1024L, R.string.settings_torrent_cache_1gb),
+    GB_2("2gb", 2048L * 1024L * 1024L, R.string.settings_torrent_cache_2gb);
+
+    companion object {
+        fun fromStorage(value: String?): TorrentMaxCacheSize =
+            entries.firstOrNull { it.storageValue == value } ?: GB_1
+    }
+}
+
+enum class TorrentDownloadLimit(
+    val storageValue: String,
+    /** 0 indica sin límite para libtorrent. */
+    val bytesPerSec: Int,
+    @StringRes val labelRes: Int,
+) {
+    UNLIMITED("unlimited", 0, R.string.settings_torrent_limit_unlimited),
+    MBPS_5("5mbps", 5 * 1024 * 1024, R.string.settings_torrent_down_5mb),
+    MBPS_10("10mbps", 10 * 1024 * 1024, R.string.settings_torrent_down_10mb),
+    MBPS_20("20mbps", 20 * 1024 * 1024, R.string.settings_torrent_down_20mb);
+
+    companion object {
+        fun fromStorage(value: String?): TorrentDownloadLimit =
+            entries.firstOrNull { it.storageValue == value } ?: UNLIMITED
+    }
+}
+
+enum class TorrentUploadLimit(
+    val storageValue: String,
+    /** En libtorrent 0 significa ilimitado; [disableUpload] distingue "0 = no subir" de "sin límite". */
+    val bytesPerSec: Int,
+    val disableUpload: Boolean,
+    @StringRes val labelRes: Int,
+) {
+    NO_UPLOAD("0", 0, true, R.string.settings_torrent_up_none),
+    KBPS_100("100kbps", 100 * 1024, false, R.string.settings_torrent_up_100kb),
+    KBPS_500("500kbps", 500 * 1024, false, R.string.settings_torrent_up_500kb),
+    UNLIMITED("unlimited", 0, false, R.string.settings_torrent_limit_unlimited);
+
+    companion object {
+        fun fromStorage(value: String?): TorrentUploadLimit =
+            entries.firstOrNull { it.storageValue == value } ?: KBPS_100
+    }
+}
+
 @Immutable
 data class AppSettings(
     // TODO: Aplicar preferredQuality al selector de streams adaptativos/fuentes en pasos futuros.
@@ -97,6 +147,12 @@ data class AppSettings(
     val epgUrl: String = "",
     val listLastUpdatedMs: Map<Long, Long> = emptyMap(),
     val hiddenCategoriesByList: Map<Long, Set<String>> = emptyMap(),
+    val torrentMaxCacheSize: TorrentMaxCacheSize = TorrentMaxCacheSize.GB_1,
+    val torrentDownloadLimit: TorrentDownloadLimit = TorrentDownloadLimit.UNLIMITED,
+    val torrentUploadLimit: TorrentUploadLimit = TorrentUploadLimit.KBPS_100,
+    val torrentWifiOnly: Boolean = true,
+    val torrentDeleteOnExit: Boolean = true,
+    val excludedStreamAddonIds: Set<Long> = emptySet(),
 ) {
     /**
      * Cuando el modo ahorro de memoria está activo, ExoPlayer siempre utiliza el perfil

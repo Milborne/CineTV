@@ -196,4 +196,98 @@ class TorrentCleanupAndDataSourceTest {
         assertEquals(C.RESULT_END_OF_INPUT, readResult)
         assertTrue(cancelledObserved.get())
     }
+
+    @Test
+    fun torrentDataSource_blocksUntilPieceArrivesAsync_neverReturnsZerosOrPrematureEof() {
+        val expectedBytes = ByteArray(256) { idx -> ((idx % 200) + 17).toByte() }
+        // Archivo inicial vacío (0 bytes en disco) para comprobar que nunca devuelve ceros ni EOF prematuro
+        val videoFile = File(tempCacheRoot, "async_blocking.mp4").apply { createNewFile() }
+        val pieceReady = AtomicBoolean(false)
+        val latch = java.util.concurrent.CountDownLatch(1)
+
+        val fakeAccess = object : TorrentPieceAccess {
+            override val file: File = videoFile
+            override val fileSizeBytes: Long = 256L
+            override val fileOffsetBytes: Long = 0L
+            override val pieceLengthBytes: Int = 256
+            override val firstPieceIndex: Int = 0
+            override val lastPieceIndex: Int = 0
+
+            override fun hasPiece(pieceIndex: Int): Boolean = pieceReady.get()
+            override fun prioritizeForByteOffset(byteOffsetInFile: Long) = Unit
+            override fun awaitPiece(
+                pieceIndex: Int,
+                timeoutMs: Long,
+                isCancelled: () -> Boolean,
+            ): Boolean {
+                val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                while (!pieceReady.get() && !isCancelled() && System.nanoTime() < deadline) {
+                    latch.await(20L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+                return pieceReady.get()
+            }
+        }
+
+        val producer = Thread {
+            Thread.sleep(120L)
+            videoFile.writeBytes(expectedBytes)
+            pieceReady.set(true)
+            latch.countDown()
+        }
+        producer.start()
+
+        val dataSource = TorrentDataSource(pieceAccess = fakeAccess, seekPieceTimeoutMs = 3_000L)
+        val startMs = System.currentTimeMillis()
+        try {
+            dataSource.open(DataSpec(Uri.fromFile(videoFile), 0L, 256L))
+            val out = ByteArray(256)
+            val bytesRead = dataSource.read(out, 0, out.size)
+            val elapsedMs = System.currentTimeMillis() - startMs
+
+            assertTrue("Debe haber bloqueado esperando la pieza (${elapsedMs}ms)", elapsedMs >= 80L)
+            assertEquals(256, bytesRead)
+            assertArrayEquals(expectedBytes, out)
+        } finally {
+            dataSource.close()
+            producer.join(1_000L)
+        }
+    }
+
+    @Test
+    fun torrentDataSource_waitsForDiskFlushWhenHasPieceIsTrueBeforeBytesHitDisk() {
+        val expectedBytes = ByteArray(128) { idx -> (idx + 33).toByte() }
+        val videoFile = File(tempCacheRoot, "flush_lag.mkv").apply { createNewFile() }
+
+        val fakeAccess = object : TorrentPieceAccess {
+            override val file: File = videoFile
+            override val fileSizeBytes: Long = 128L
+            override val fileOffsetBytes: Long = 0L
+            override val pieceLengthBytes: Int = 128
+            override val firstPieceIndex: Int = 0
+            override val lastPieceIndex: Int = 0
+
+            // Simula ventana donde libtorrent marca la pieza lista antes de terminar el flush a disco
+            override fun hasPiece(pieceIndex: Int): Boolean = true
+            override fun prioritizeForByteOffset(byteOffsetInFile: Long) = Unit
+            override fun awaitPiece(pieceIndex: Int, timeoutMs: Long, isCancelled: () -> Boolean): Boolean = true
+        }
+
+        val flusher = Thread {
+            Thread.sleep(80L)
+            videoFile.writeBytes(expectedBytes)
+        }
+        flusher.start()
+
+        val dataSource = TorrentDataSource(pieceAccess = fakeAccess, seekPieceTimeoutMs = 2_000L)
+        try {
+            dataSource.open(DataSpec(Uri.fromFile(videoFile), 0L, 128L))
+            val out = ByteArray(128)
+            val bytesRead = dataSource.read(out, 0, out.size)
+            assertEquals(128, bytesRead)
+            assertArrayEquals(expectedBytes, out)
+        } finally {
+            dataSource.close()
+            flusher.join(1_000L)
+        }
+    }
 }

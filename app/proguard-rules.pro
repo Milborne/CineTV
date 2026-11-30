@@ -19,3 +19,19 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Media3 DefaultRenderersFactory loads FfmpegAudioRenderer via reflection and JNI
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keepclasseswithmembernames class androidx.media3.decoder.ffmpeg.** {
+    native <methods>;
+}
+-dontwarn androidx.media3.decoder.ffmpeg.**
+
+# libtorrent4j (SWIG / JNI native bindings and callbacks)
+-keep class org.libtorrent4j.** { *; }
+-keepclasseswithmembernames class org.libtorrent4j.** {
+    native <methods>;
+}
+-dontwarn org.libtorrent4j.**
+
+

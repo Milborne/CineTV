@@ -1,8 +1,9 @@
 package com.example.data.streams
 
+import com.example.data.catalog.CatalogMediaType
 import com.example.data.settings.PreferredQuality
-import java.security.MessageDigest
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONException
@@ -11,15 +12,31 @@ import org.json.JSONObject
 object StreamSourceParser {
 
     const val MAX_TOTAL_STREAMS: Int = 200
+    const val SUSPICIOUS_MOVIE_4K_MIN_BYTES: Long = 1L * 1024L * 1024L * 1024L // 1 GB
+    const val SUSPICIOUS_MOVIE_1080P_MIN_BYTES: Long = 400L * 1024L * 1024L   // 400 MB
 
     private val REGEX_4K = Regex("""(?i)(?:^|[^a-z0-9])(2160p|4k|uhd)(?:$|[^a-z0-9])""")
     private val REGEX_1080P = Regex("""(?i)(?:^|[^a-z0-9])(1080p|fhd)(?:$|[^a-z0-9])""")
     private val REGEX_720P = Regex("""(?i)(?:^|[^a-z0-9])(720p)(?:$|[^a-z0-9])""")
     private val REGEX_480P = Regex("""(?i)(?:^|[^a-z0-9])(480p)(?:$|[^a-z0-9])""")
 
-    private val REGEX_SEEDERS = Regex("""👤\uFE0F?\s*(\d+)""")
-    private val REGEX_SIZE = Regex(
-        """(?i)💾\uFE0F?\s*(\d+(?:[.,]\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|B)\b""",
+    // Patrones de seeders en texto (emojis de persona/planta/flecha, etiquetas explícitas y "S: N")
+    private val REGEX_SEEDERS_EMOJI = Regex("""(?:👤|👥|🌱|⬆|🔼)\uFE0F?\s*(\d{1,3}(?:,\d{3})+|\d+)""")
+    private val REGEX_SEEDERS_LABEL_PREFIX = Regex(
+        """(?iu)(?:^|[^\p{L}\p{Nd}])(?:seeders?|seeds|semillas)\s*[:=]\s*(\d{1,3}(?:,\d{3})+|\d+)(?=$|[^\p{L}\p{Nd}])""",
+    )
+    private val REGEX_SEEDERS_LABEL_SUFFIX = Regex(
+        """(?iu)(?:^|[^\p{L}\p{Nd}])(\d{1,3}(?:,\d{3})+|\d+)\s+(?:seeders?|seeds|semillas)(?=$|[^\p{L}\p{Nd}])""",
+    )
+    private val REGEX_SEEDERS_SHORT_S = Regex(
+        """(?iu)(?:^|[^\p{L}\p{Nd}])S\s*:\s*(\d{1,3}(?:,\d{3})+|\d+)(?=$|[^\p{L}\p{Nd}])""",
+    )
+
+    private val REGEX_SIZE_TAGGED = Regex(
+        """(?iu)(?:(?:💾|📦)\uFE0F?|(?:size|tama[ñn]o)\s*[:=])\s*(\d+(?:[.,]\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|B)(?=$|[^\p{L}\p{Nd}])""",
+    )
+    private val REGEX_SIZE_PLAIN = Regex(
+        """(?iu)(?:^|[^\p{L}\p{Nd}])(\d+(?:[.,]\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB)(?=$|[^\p{L}\p{Nd}])""",
     )
 
     private val REGEX_HEX_INFO_HASH = Regex("^[a-fA-F0-9]{40}$")
@@ -29,6 +46,8 @@ object StreamSourceParser {
         rawJson: String,
         addonName: String,
         addonKey: String = addonName,
+        addonId: Long = addonKey.toLongOrNull() ?: 0L,
+        mediaType: CatalogMediaType = CatalogMediaType.MOVIE,
         maxStreams: Int = MAX_TOTAL_STREAMS,
     ): List<StreamSource> {
         val trimmed = rawJson.trim()
@@ -51,6 +70,8 @@ object StreamSourceParser {
                 item = item,
                 addonName = addonName,
                 addonKey = addonKey,
+                addonId = addonId,
+                mediaType = mediaType,
                 idCounts = idCounts,
             ) ?: continue
             results.add(parsed)
@@ -63,6 +84,8 @@ object StreamSourceParser {
         item: JSONObject,
         addonName: String,
         addonKey: String,
+        addonId: Long,
+        mediaType: CatalogMediaType,
         idCounts: MutableMap<String, Int>,
     ): StreamSource? {
         val rawName = optNonBlankString(item, "name")
@@ -102,7 +125,12 @@ object StreamSourceParser {
             .joinToString(separator = "\n")
 
         val quality = extractQuality(combinedMetadata)
-        val seeders = extractSeeders(combinedMetadata)
+        val jsonSeeders = optNonNegativeInt(item, "seeders")
+            ?: optNonNegativeInt(item, "seeds")
+            ?: behaviorHints?.let { optNonNegativeInt(it, "seeders") ?: optNonNegativeInt(it, "seeds") }
+        val textSeeders = extractSeeders(combinedMetadata)
+        val seeders = jsonSeeders?.takeIf { it > 0 } ?: textSeeders ?: jsonSeeders
+
         val sizeBytes = hintVideoSize ?: extractSizeBytes(combinedMetadata)
         val displayTitle = buildDisplayTitle(
             filename = filename,
@@ -110,6 +138,19 @@ object StreamSourceParser {
             rawDescription = rawDescription,
             rawName = rawName,
             addonName = addonName,
+        )
+        val rawDetails = buildRawDetails(
+            displayTitle = displayTitle,
+            rawTitle = rawTitle,
+            rawDescription = rawDescription,
+            rawName = rawName,
+            addonName = addonName,
+        )
+        val extractedMetadata = StreamMetadataExtractor.extractAll(combinedMetadata)
+        val suspiciousSize = isSuspiciousSize(
+            mediaType = mediaType,
+            quality = quality,
+            sizeBytes = sizeBytes,
         )
 
         val stableId = buildStableId(
@@ -127,6 +168,11 @@ object StreamSourceParser {
             seeders = seeders,
             kind = kind,
             bingeGroup = bingeGroup,
+            addonId = addonId,
+            rawDetails = rawDetails,
+            languages = extractedMetadata.languages,
+            techTags = extractedMetadata.techTags,
+            isSuspiciousSize = suspiciousSize,
         )
     }
 
@@ -143,13 +189,24 @@ object StreamSourceParser {
 
     fun extractSeeders(text: String?): Int? {
         if (text.isNullOrBlank()) return null
-        val match = REGEX_SEEDERS.find(text) ?: return null
-        return match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }
+        val patterns = listOf(
+            REGEX_SEEDERS_EMOJI,
+            REGEX_SEEDERS_LABEL_PREFIX,
+            REGEX_SEEDERS_LABEL_SUFFIX,
+            REGEX_SEEDERS_SHORT_S,
+        )
+        for (regex in patterns) {
+            val match = regex.find(text) ?: continue
+            val rawDigits = match.groupValues.getOrNull(1)?.replace(",", "") ?: continue
+            val parsed = rawDigits.toIntOrNull()?.takeIf { it >= 0 }
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     fun extractSizeBytes(text: String?): Long? {
         if (text.isNullOrBlank()) return null
-        val match = REGEX_SIZE.find(text) ?: return null
+        val match = REGEX_SIZE_TAGGED.find(text) ?: REGEX_SIZE_PLAIN.find(text) ?: return null
         val rawNumber = match.groupValues.getOrNull(1)?.replace(',', '.') ?: return null
         val unit = match.groupValues.getOrNull(2)?.lowercase(Locale.ROOT) ?: return null
         val numericValue = rawNumber.toDoubleOrNull() ?: return null
@@ -172,11 +229,46 @@ object StreamSourceParser {
     }
 
     /**
+     * Marca tamaños improbables únicamente en películas:
+     * - 4K por debajo de 1 GB
+     * - 1080p por debajo de 400 MB
+     * Nunca marca episodios de series.
+     */
+    fun isSuspiciousSize(
+        mediaType: CatalogMediaType,
+        quality: StreamQuality,
+        sizeBytes: Long?,
+    ): Boolean {
+        if (mediaType != CatalogMediaType.MOVIE) return false
+        if (sizeBytes == null || sizeBytes <= 0L) return false
+        return when (quality) {
+            StreamQuality.UHD_4K -> sizeBytes < SUSPICIOUS_MOVIE_4K_MIN_BYTES
+            StreamQuality.FHD_1080P -> sizeBytes < SUSPICIOUS_MOVIE_1080P_MIN_BYTES
+            else -> false
+        }
+    }
+
+    /**
+     * Clasificación de seeders para ordenamiento:
+     * 0 = conocidos y positivos (> 0)
+     * 1 = desconocidos (`null`, mostrados como "?")
+     * 2 = confirmados en 0
+     */
+    internal fun seedersSortBucket(seeders: Int?): Int = when {
+        seeders != null && seeders > 0 -> 0
+        seeders == null -> 1
+        else -> 2
+    }
+
+    /**
      * Ordena las fuentes según:
      * 1. Nivel de calidad preferida configurada en Ajustes (Auto / 1080p / 720p).
-     * 2. Dentro de cada nivel de calidad: fuentes DirectUrl ANTES que fuentes Torrent.
-     * 3. Seeders descendente (sin dato al final).
-     * 4. Tamaño en bytes descendente (sin dato al final).
+     * 2. Dentro de cada nivel de calidad: fuentes compatibles con el dispositivo ANTES que fuentes
+     *    marcadas como posiblemente incompatibles.
+     * 3. Fuentes normales ANTES que fuentes con tamaño sospechoso.
+     * 4. Fuentes DirectUrl ANTES que fuentes Torrent.
+     * 5. Seeders: positivos descendente, luego desconocidos (?), luego 0 confirmados.
+     * 6. Tamaño en bytes descendente (sin dato al final).
      */
     fun sortSources(
         sources: List<StreamSource>,
@@ -185,8 +277,11 @@ object StreamSourceParser {
         if (sources.size <= 1) return sources
         return sources.sortedWith(
             compareBy<StreamSource> { qualityRank(it.quality, preferredQuality) }
+                .thenBy { if (it.isLikelyIncompatible) 1 else 0 }
+                .thenBy { if (it.isSuspiciousSize) 1 else 0 }
                 .thenBy { if (it.isDirect) 0 else 1 }
-                .thenByDescending { it.seeders ?: -1 }
+                .thenBy { seedersSortBucket(it.seeders) }
+                .thenByDescending { it.seeders ?: 0 }
                 .thenByDescending { it.sizeBytes ?: -1L }
                 .thenBy { it.addonName.lowercase(Locale.ROOT) }
                 .thenBy { it.id },
@@ -265,6 +360,32 @@ object StreamSourceParser {
             .map { it.replace('\n', ' ').trim() }
             .firstOrNull { it.isNotEmpty() }
             ?: addonName
+    }
+
+    private fun buildRawDetails(
+        displayTitle: String,
+        rawTitle: String?,
+        rawDescription: String?,
+        rawName: String?,
+        addonName: String,
+    ): String? {
+        val seen = LinkedHashSet<String>()
+        val lines = ArrayList<String>()
+        listOfNotNull(rawTitle, rawDescription, rawName).forEach { block ->
+            block.lineSequence()
+                .map { it.trim() }
+                .filter { line ->
+                    line.isNotEmpty() &&
+                        !line.equals(displayTitle, ignoreCase = true) &&
+                        !line.equals(addonName, ignoreCase = true)
+                }
+                .forEach { line ->
+                    if (seen.add(line.lowercase(Locale.ROOT))) {
+                        lines.add(line)
+                    }
+                }
+        }
+        return lines.take(6).joinToString(separator = "\n").takeIf { it.isNotBlank() }
     }
 
     private fun parseRequestHeaders(behaviorHints: JSONObject?): Map<String, String> {

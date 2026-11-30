@@ -85,5 +85,90 @@ class TorrentFileSelectorTest {
         assertTrue(TorrentFileSelector.isSupportedVideoFile("capture.m2ts"))
         assertFalse(TorrentFileSelector.isSupportedVideoFile("subtitles.srt"))
         assertFalse(TorrentFileSelector.isSupportedVideoFile("backup.rar"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("release.r00"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("release.7z"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("disc.iso"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("disc.img"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("installer.exe"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("cover.jpg"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("Movie/BDMV/STREAM/00001.m2ts"))
+        assertFalse(TorrentFileSelector.isSupportedVideoFile("DVD/VIDEO_TS/VTS_01_1.VOB"))
+    }
+
+    @Test
+    fun selectPlayableVideoOutcome_rejectsArchiveOnlyAndBdmvIsoTorrents() {
+        val archiveOnly = listOf(
+            TorrentVideoFile(0, "Movie.rar", "Release/Movie.rar", 700 * mb),
+            TorrentVideoFile(1, "Movie.r00", "Release/Movie.r00", 700 * mb),
+            TorrentVideoFile(2, "Movie.nfo", "Release/Movie.nfo", 2_048L),
+            TorrentVideoFile(3, "sample.mkv", "Release/Sample/sample.mkv", 30 * mb),
+        )
+        val archiveOutcome = TorrentFileSelector.selectPlayableVideoOutcome(archiveOnly, preferredFileIndex = 3)
+        assertTrue(archiveOutcome is TorrentPlayableSelectionOutcome.NoDirectVideo)
+        assertTrue((archiveOutcome as TorrentPlayableSelectionOutcome.NoDirectVideo).hasArchivesOrDiscStructure)
+        assertEquals(
+            "Este torrent no contiene un video directo",
+            TorrentErrorMapper.messageFor(TorrentErrorType.NO_DIRECT_VIDEO),
+        )
+
+        val bdmvDisc = listOf(
+            TorrentVideoFile(0, "index.bdmv", "Movie/BDMV/index.bdmv", 4_096L),
+            TorrentVideoFile(1, "00001.m2ts", "Movie/BDMV/STREAM/00001.m2ts", 30_000 * mb),
+        )
+        val bdmvOutcome = TorrentFileSelector.selectPlayableVideoOutcome(bdmvDisc, preferredFileIndex = 1)
+        assertTrue(bdmvOutcome is TorrentPlayableSelectionOutcome.NoDirectVideo)
+        assertTrue((bdmvOutcome as TorrentPlayableSelectionOutcome.NoDirectVideo).hasArchivesOrDiscStructure)
+    }
+
+    @Test
+    fun selectPlayableVideoOutcome_ignoresPreferredIndexPointingToSampleOrArchive() {
+        val files = listOf(
+            TorrentVideoFile(0, "Movie.sample.mkv", "Release/Movie.sample.mkv", 40 * mb),
+            TorrentVideoFile(1, "Extras.zip", "Release/Extras.zip", 500 * mb),
+            TorrentVideoFile(2, "Movie.1080p.mkv", "Release/Movie.1080p.mkv", 2_200 * mb),
+        )
+
+        val fromSample = TorrentFileSelector.selectPlayableVideoOutcome(files, preferredFileIndex = 0)
+        assertTrue(fromSample is TorrentPlayableSelectionOutcome.Selected)
+        assertEquals(2, (fromSample as TorrentPlayableSelectionOutcome.Selected).file.index)
+
+        val fromArchive = TorrentFileSelector.selectPlayableVideoOutcome(files, preferredFileIndex = 1)
+        assertTrue(fromArchive is TorrentPlayableSelectionOutcome.Selected)
+        assertEquals(2, (fromArchive as TorrentPlayableSelectionOutcome.Selected).file.index)
+    }
+
+    @Test
+    fun piecePriorityPlanner_prioritizes8MbHeadAnd4MbTailOnStart_andUrgentPiecesOnSeek() {
+        // 100 MB archivo con piezas de 1 MB -> piezas 0..99
+        val startPlan = TorrentPiecePriorityPlanner.planForPlaybackPosition(
+            firstPieceIndex = 0,
+            lastPieceIndex = 99,
+            pieceLengthBytes = 1024 * 1024,
+            targetPieceIndex = 0,
+            readAheadWindowBytes = 20L * 1024L * 1024L,
+            includeInitialHeadAndTail = true,
+        )
+        // Cabecera: primeros 8 MB -> piezas 0..7
+        assertEquals(0..7, startPlan.headPieces)
+        // Cola: últimos 4 MB -> piezas 96..99
+        assertEquals(96..99, startPlan.tailPieces)
+        // Deadlines asignados tanto a cabecera como a cola
+        assertEquals(0, startPlan.pieceDeadlinesMs[0])
+        assertTrue(96 in startPlan.pieceDeadlinesMs)
+        assertTrue(99 in startPlan.pieceDeadlinesMs)
+
+        // Seek al minuto central (pieza 50)
+        val seekPlan = TorrentPiecePriorityPlanner.planForPlaybackPosition(
+            firstPieceIndex = 0,
+            lastPieceIndex = 99,
+            pieceLengthBytes = 1024 * 1024,
+            targetPieceIndex = 50,
+            readAheadWindowBytes = 20L * 1024L * 1024L,
+            includeInitialHeadAndTail = false,
+        )
+        assertEquals(50..57, seekPlan.urgentPieces)
+        assertEquals(50..69, seekPlan.windowPieces)
+        assertEquals(0, seekPlan.pieceDeadlinesMs[50])
+        assertEquals(TorrentPiecePriorityPlanner.DEADLINE_STEP_MS, seekPlan.pieceDeadlinesMs[51])
     }
 }

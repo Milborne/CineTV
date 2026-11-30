@@ -40,12 +40,12 @@
     <string name="player_retry">Reintentar</string>
     <string name="player_choose_another_source">Elegir otra fuente</string>
     <string name="player_back">Volver</string>
-    <string name="player_progress_saved_label">Progreso sincronizado con Room</string>
     <string name="player_resize_fit">Ajustar</string>
     <string name="player_resize_fill">Rellenar</string>
     <string name="player_resize_zoom">Recortar</string>
     <string name="player_resize_fixed_width">Estirar</string>
     <string name="player_resize_mode_indicator">Modo: %1$s</string>
+    <string name="player_audio_incompatible">Audio no compatible</string>
 
     <!-- Accesibilidad del reproductor -->
     <string name="cd_player_back">Volver al inicio</string>
@@ -69,6 +69,7 @@
     <string name="settings_category_subtitles_audio">Subtítulos y audio</string>
     <string name="settings_category_addons">Gestión de Addons</string>
     <string name="settings_category_iptv">Listas IPTV (M3U)</string>
+    <string name="settings_category_torrents">Torrents</string>
     <string name="settings_category_performance">Rendimiento</string>
     <string name="settings_category_about">Acerca de CineTV</string>
 
@@ -325,6 +326,42 @@
     <string name="cd_torrent_status_icon">Estado de descarga torrent</string>
     <string name="cd_torrent_video_file">Archivo de video del torrent</string>
 
+    <!-- Ajustes y reproducción de Torrents (Paso 7C) -->
+    <string name="settings_torrent_max_cache_title">Caché máxima de torrent</string>
+    <string name="settings_torrent_max_cache_subtitle">Espacio máximo en caché antes de borrar automáticamente los archivos más antiguos</string>
+    <string name="settings_torrent_cache_512mb">512 MB</string>
+    <string name="settings_torrent_cache_1gb">1 GB</string>
+    <string name="settings_torrent_cache_2gb">2 GB</string>
+
+    <string name="settings_torrent_down_limit_title">Límite de bajada</string>
+    <string name="settings_torrent_down_limit_subtitle">Velocidad máxima de descarga al reproducir torrents</string>
+    <string name="settings_torrent_limit_unlimited">Sin límite</string>
+    <string name="settings_torrent_down_5mb">5 MB/s</string>
+    <string name="settings_torrent_down_10mb">10 MB/s</string>
+    <string name="settings_torrent_down_20mb">20 MB/s</string>
+
+    <string name="settings_torrent_up_limit_title">Límite de subida</string>
+    <string name="settings_torrent_up_limit_subtitle">Velocidad máxima de subida mientras ves el video (no hay seeding al salir)</string>
+    <string name="settings_torrent_up_none">0 (No subir)</string>
+    <string name="settings_torrent_up_100kb">100 KB/s</string>
+    <string name="settings_torrent_up_500kb">500 KB/s</string>
+
+    <string name="settings_torrent_wifi_only_title">Solo Wi-Fi</string>
+    <string name="settings_torrent_wifi_only_subtitle">Permite Wi-Fi y Ethernet; bloquea torrents cuando usas datos móviles</string>
+
+    <string name="settings_torrent_delete_on_exit_title">Borrar descargas al salir</string>
+    <string name="settings_torrent_delete_on_exit_subtitle">Elimina los archivos temporales del torrent al salir del reproductor o cerrar la app</string>
+
+    <string name="torrent_status_connecting">Conectando con pares…</string>
+    <string name="torrent_status_metadata">Obteniendo información del torrent…</string>
+    <string name="torrent_error_no_sources">Sin fuentes disponibles</string>
+    <string name="torrent_wifi_only_dialog_title">Conexión Wi-Fi requerida</string>
+    <string name="torrent_wifi_only_dialog_message">La opción «Solo Wi-Fi» está activada para evitar el consumo de datos móviles. Conéctate a Wi-Fi o Ethernet, o desactívala en Configuración &gt; Torrents.</string>
+    <string name="torrent_wifi_only_dialog_ok">Entendido</string>
+    <string name="torrent_wifi_only_dialog_hint">OK o Atrás para volver a las fuentes</string>
+    <string name="cd_torrent_wifi_only_icon">Ícono de Wi-Fi requerido</string>
+    <string name="cd_player_audio_incompatible">Audio no compatible</string>
+
     <!-- Catálogo de Películas y Series + Pantalla de Detalle (Paso 7A) -->
     <string name="catalog_category_popular">Populares</string>
     <string name="catalog_category_button_label">Categoría: %1$s</string>
@@ -387,11 +424,13 @@
     <string name="cd_detail_favorite">Alternar favorito para %1$s</string>
     <string name="cd_detail_play">Reproducir %1$s</string>
 
-    <!-- Selector de fuentes de addons (Paso 7B) -->
+    <!-- Selector de fuentes de addons (Paso 7B + mejoras) -->
     <string name="sources_screen_title">Fuentes disponibles</string>
+    <string name="sources_screen_title_short">Fuentes</string>
     <string name="sources_retry_button">Reintentar</string>
     <string name="sources_back_button">Volver</string>
-    <string name="sources_dpad_hint">▲ ▼ Elegir fuente • OK Reproducir • Atrás Volver</string>
+    <string name="sources_search_in_button">Buscar en…</string>
+    <string name="sources_dpad_hint">▲ ▼ Elegir fuente • ◀ ▶ Filtros • OK Reproducir • Atrás Volver</string>
     <string name="sources_tag_direct">Directo</string>
     <string name="sources_tag_torrent">Torrent</string>
     <string name="sources_quality_other">Otros</string>
@@ -400,15 +439,118 @@
     <string name="sources_addon_count_other">%1$d fuentes</string>
     <string name="sources_addon_empty">sin resultados</string>
     <string name="sources_addon_error">error</string>
+    <string name="sources_addon_error_timeout">tiempo agotado</string>
+    <string name="sources_addon_error_http">HTTP %1$d</string>
+    <string name="sources_addon_error_network">sin conexión</string>
+    <string name="sources_addons_all">Todos los addons</string>
+    <string name="sources_addons_all_count">Todos los addons (%1$d)</string>
+    <string name="sources_lang_all">Todos</string>
+    <string name="sources_lang_spanish">Español</string>
+    <string name="sources_lang_latin">Latino</string>
+    <string name="sources_lang_english">Inglés</string>
+    <string name="sources_lang_multi">Multi</string>
+    <string name="sources_lang_subs">Subs</string>
+    <string name="sources_suspicious_size_badge">Tamaño sospechoso</string>
+    <string name="sources_suspicious_size_detail">Tamaño inusualmente pequeño para una película en esta calidad.</string>
     <string name="sources_searching_label">Buscando fuentes en tus addons activos…</string>
-    <string name="sources_torrent_next_step_banner">Los torrents se habilitan en el siguiente paso</string>
     <string name="sources_no_addons_title">No hay addons activos con fuentes</string>
     <string name="sources_no_addons_subtitle">Activa o agrega un addon compatible con streams en Configuración &gt; Gestión de Addons para ver enlaces disponibles.</string>
     <string name="sources_open_addons_button">Ir a Gestión de Addons</string>
     <string name="sources_empty_results_title">No se encontraron fuentes</string>
     <string name="sources_empty_results_subtitle">Todos los addons respondieron sin fuentes disponibles para este título. Puedes reintentar o revisar tus addons.</string>
+    <string name="sources_filtered_empty_title">Sin fuentes con estos filtros</string>
+    <string name="sources_filtered_empty_subtitle">Cambia el addon o el idioma seleccionado para ver las %1$d fuentes encontradas.</string>
+    <string name="sources_clear_filters_button">Limpiar filtros</string>
+    <string name="sources_all_excluded_title">Ningún addon seleccionado</string>
+    <string name="sources_all_excluded_subtitle">Marca al menos un addon en «Buscar en…» para consultar fuentes disponibles.</string>
+    <string name="sources_open_addon_picker_button">Buscar en…</string>
+    <string name="sources_addon_picker_title">Buscar en addons</string>
+    <string name="sources_addon_picker_subtitle">Elige qué addons activos se consultarán al buscar fuentes. Esta preferencia se recuerda automáticamente.</string>
+    <string name="sources_addon_picker_select_all">Todos</string>
+    <string name="sources_addon_picker_apply">Aplicar</string>
+    <string name="sources_addon_picker_min_one">Selecciona al menos un addon</string>
+    <string name="sources_addon_picker_dpad_hint">▲ ▼ Elegir • OK Marcar • Atrás Cancelar</string>
+    <string name="sources_detail_panel_header">Detalle de la fuente</string>
+    <string name="sources_detail_addon_label">Addon</string>
+    <string name="sources_detail_size_label">Tamaño</string>
+    <string name="sources_detail_seeders_label">Seeders</string>
+    <string name="sources_detail_type_label">Tipo</string>
+    <string name="sources_detail_languages_label">Idiomas</string>
+    <string name="sources_detail_tags_label">Características</string>
+    <string name="sources_detail_raw_label">Información del lanzamiento</string>
+    <string name="sources_detail_unknown_value">Desconocido</string>
+    <string name="sources_detail_select_hint">Pulsa OK en la lista para reproducir</string>
     <string name="sources_seeders_label">👤 %1$d</string>
+    <string name="sources_seeders_unknown">?</string>
+    <string name="sources_seeders_count_cd">%1$d seeders</string>
+    <string name="sources_seeders_unknown_cd">Seeders desconocidos</string>
     <string name="sources_untitled_fallback">Fuente sin título</string>
+    <string name="sources_torrent_unavailable_badge">No disponible</string>
+    <string name="sources_torrent_unavailable_reason">Torrents no disponibles en este dispositivo</string>
     <string name="cd_sources_back">Volver al detalle</string>
     <string name="cd_sources_retry">Reintentar búsqueda de fuentes</string>
+    <string name="cd_sources_search_in">Elegir addons donde buscar</string>
+
+    <!-- Diagnóstico de cierres y autoprueba del motor torrent -->
+    <string name="settings_about_crash_diagnostics_title">Diagnóstico de cierres</string>
+    <string name="settings_about_crash_diagnostics_subtitle">Ver último error, salidas del sistema y breadcrumbs del motor torrent</string>
+    <string name="settings_about_crash_diagnostics_action">Ver registros</string>
+
+    <string name="settings_torrent_selftest_title">Probar motor</string>
+    <string name="settings_torrent_selftest_subtitle">Verifica paso a paso librería nativa, creación de sesión, ajustes y cierre</string>
+    <string name="settings_torrent_selftest_action">Ejecutar</string>
+
+    <string name="diagnostics_screen_title">Diagnóstico de cierres</string>
+    <string name="diagnostics_dpad_hint">▲ ▼ Desplazar • ◀ ▶ Botones • OK Acción • Atrás Volver</string>
+    <string name="diagnostics_copy_all">Copiar todo</string>
+    <string name="diagnostics_share">Compartir</string>
+    <string name="diagnostics_clear">Borrar</string>
+    <string name="diagnostics_copied_feedback">Diagnóstico copiado al portapapeles</string>
+    <string name="diagnostics_cleared_feedback">Registros de diagnóstico borrados</string>
+    <string name="diagnostics_share_unavailable">No hay una app disponible para compartir en este dispositivo</string>
+    <string name="diagnostics_share_chooser_title">Compartir diagnóstico de CineTV</string>
+    <string name="diagnostics_section_last_crash">Último crash JVM (last_crash.txt)</string>
+    <string name="diagnostics_section_exit_reasons">Razones de salida del sistema (API 30+)</string>
+    <string name="diagnostics_section_breadcrumbs_current">Breadcrumbs — Último intento</string>
+    <string name="diagnostics_section_breadcrumbs_prev">Breadcrumbs — Intento anterior</string>
+    <string name="diagnostics_section_empty">Sin registros guardados.</string>
+
+    <string name="crash_prompt_title">La app se cerró inesperadamente. ¿Ver diagnóstico?</string>
+    <string name="crash_prompt_subtitle">Detectamos un cierre o intento interrumpido en la sesión anterior (%1$s).</string>
+    <string name="crash_prompt_view">Ver diagnóstico</string>
+    <string name="crash_prompt_dismiss">Cerrar</string>
+    <string name="crash_prompt_hint">◀ ▶ Elegir • OK Confirmar • Atrás Cerrar</string>
+
+    <string name="selftest_dialog_title">Prueba del motor torrent</string>
+    <string name="selftest_dialog_subtitle">Ejecuta cada paso en segundo plano sin descargar ningún torrent y registra breadcrumbs.</string>
+    <string name="selftest_step_native_load">1. Cargar librería nativa</string>
+    <string name="selftest_step_create_session">2. Crear sesión</string>
+    <string name="selftest_step_apply_settings">3. Aplicar ajustes</string>
+    <string name="selftest_step_stop_session">4. Detener sesión</string>
+    <string name="selftest_status_pending">Pendiente</string>
+    <string name="selftest_status_running">Ejecutando…</string>
+    <string name="selftest_status_passed">OK</string>
+    <string name="selftest_status_failed">Error</string>
+    <string name="selftest_rerun">Repetir</string>
+    <string name="selftest_close">Cerrar</string>
+    <string name="selftest_dialog_hint">OK o Atrás para cerrar al terminar</string>
+
+    <!-- Compatibilidad de video, errores detallados y descarga lenta (Paso 7E) -->
+    <string name="sources_device_incompatible_badge">Puede no reproducir en este dispositivo</string>
+    <string name="sources_device_incompatible_detail_fallback">Es probable que el decodificador de video de este dispositivo no soporte este formato.</string>
+
+    <string name="settings_about_diag_video_codecs_title">Decodificadores de video</string>
+    <string name="settings_about_diag_codec_h264">H.264 (AVC)</string>
+    <string name="settings_about_diag_codec_hevc">HEVC (H.265)</string>
+    <string name="settings_about_diag_codec_vp9">VP9</string>
+    <string name="settings_about_diag_codec_av1">AV1</string>
+    <string name="settings_about_diag_codec_dv">Dolby Vision</string>
+
+    <string name="player_error_details_label">Detalles: %1$s</string>
+
+    <string name="torrent_slow_download_title">Descarga lenta</string>
+    <string name="torrent_slow_download_subtitle">El video sigue descargando despacio. Puedes seguir esperando o probar otra fuente.</string>
+    <string name="torrent_slow_download_keep_waiting">Seguir esperando</string>
+    <string name="torrent_slow_download_choose_source">Elegir otra fuente</string>
+    <string name="player_trying_fallback_decoder">Probando decodificador alternativo…</string>
 </resources>

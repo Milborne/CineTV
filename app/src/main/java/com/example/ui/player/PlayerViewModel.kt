@@ -26,8 +26,10 @@ import kotlinx.coroutines.withContext
 
 @Immutable
 data class PlayerUiState(
+    val attemptId: Long = 0L,
     val streamUrl: String,
     val title: String,
+    val subtitle: String? = null,
     val streamFormat: StreamFormat,
     val isLiveChannel: Boolean = false,
     val isTorrentStream: Boolean = false,
@@ -47,6 +49,8 @@ data class PlayerUiState(
     val durationMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     val resizeMode: VideoResizeMode = VideoResizeMode.FIT,
+    val isAudioIncompatible: Boolean = false,
+    val errorInfo: PlaybackErrorInfo? = null,
     val errorMessage: String? = null,
 ) {
     val isShowingResumePrompt: Boolean
@@ -61,15 +65,19 @@ class PlayerViewModel(
     private val liveTvRepository: LiveTvRepository? = null,
     initialLiveChannelId: Long? = null,
     initialProgressKey: String? = null,
+    initialSubtitle: String? = null,
+    initialAttemptId: Long = 0L,
     private val persistenceScope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     private var activeStreamUrl: String = initialStreamUrl
+    private var hasExplicitProgressKey: Boolean = !initialProgressKey.isNullOrBlank()
     private var activeProgressKey: String =
         initialProgressKey?.trim()?.takeIf { it.isNotEmpty() } ?: initialStreamUrl
     private var activeSessionId: Long = Long.MIN_VALUE
+    private var activeAttemptId: Long = initialAttemptId
     private var activeLiveChannel: Channel? = null
     private var zapJob: Job? = null
 
@@ -78,8 +86,10 @@ class PlayerViewModel(
 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
+            attemptId = initialAttemptId,
             streamUrl = initialStreamUrl,
             title = initialTitle,
+            subtitle = initialSubtitle?.trim()?.takeIf { it.isNotEmpty() },
             streamFormat = ExoPlayerFactory.detectStreamFormat(initialStreamUrl),
             isLiveChannel = initialLiveChannelId != null,
             isTorrentStream = initialIsTorrent,
@@ -107,18 +117,25 @@ class PlayerViewModel(
         sessionId: Long,
         liveChannelId: Long? = null,
         progressKey: String? = null,
+        subtitle: String? = null,
+        attemptId: Long = sessionId,
     ) {
         val resolvedProgressKey = progressKey?.trim()?.takeIf { it.isNotEmpty() } ?: streamUrl
-        if (sessionId == activeSessionId &&
+        val normalizedSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (attemptId == activeAttemptId &&
+            sessionId == activeSessionId &&
             streamUrl == activeStreamUrl &&
             resolvedProgressKey == activeProgressKey &&
-            liveChannelId == _uiState.value.liveChannelId
+            liveChannelId == _uiState.value.liveChannelId &&
+            normalizedSubtitle == _uiState.value.subtitle
         ) {
             return
         }
         zapJob?.cancel()
         activeSessionId = sessionId
+        activeAttemptId = attemptId
         activeStreamUrl = streamUrl
+        hasExplicitProgressKey = !progressKey.isNullOrBlank()
         activeProgressKey = resolvedProgressKey
         activeLiveChannel = null
         lastSavedPositionMs = -1L
@@ -126,8 +143,10 @@ class PlayerViewModel(
         val isLive = liveChannelId != null
         val isTorrent = !isLive && TorrentSourceParser.isTorrentSource(streamUrl)
         _uiState.value = PlayerUiState(
+            attemptId = attemptId,
             streamUrl = streamUrl,
             title = title,
+            subtitle = normalizedSubtitle,
             streamFormat = ExoPlayerFactory.detectStreamFormat(streamUrl),
             isLiveChannel = isLive,
             isTorrentStream = isTorrent,
@@ -137,6 +156,9 @@ class PlayerViewModel(
             shouldStartPlayback = isLive,
             isBuffering = true,
             resizeMode = VideoResizeMode.FIT,
+            isAudioIncompatible = false,
+            errorInfo = null,
+            errorMessage = null,
         )
 
         if (liveChannelId != null) {
@@ -148,26 +170,45 @@ class PlayerViewModel(
 
     /**
      * Se invoca cuando el motor de torrents completó el buffer inicial del archivo elegido.
-     * Actualiza el título real del archivo y consulta el progreso guardado en Room usando la clave
-     * canónica `torrent://<infoHash>/<fileIndex>`.
+     * - Si se abrió desde el catálogo/selector de fuentes (`cinemeta:...`), conserva la clave de
+     *   progreso y el título de la película/episodio para compartir progreso con fuentes directas.
+     * - Si se abrió un magnet manual desde Configuración, usa `torrent://<infoHash>/<fileIndex>` y
+     *   el nombre del archivo de video.
      */
     fun onTorrentReadyToPlay(
         fileName: String,
         canonicalProgressKey: String,
     ) {
         if (_uiState.value.isLiveChannel) return
-        activeProgressKey = canonicalProgressKey
+        val resolvedKey = if (hasExplicitProgressKey) {
+            activeProgressKey
+        } else {
+            canonicalProgressKey.ifBlank { activeProgressKey }
+        }
+        activeProgressKey = resolvedKey
         lastSavedPositionMs = -1L
         _uiState.update { state ->
             state.copy(
-                title = fileName.ifBlank { state.title },
+                title = if (hasExplicitProgressKey) state.title else fileName.ifBlank { state.title },
                 isTorrentStream = true,
                 isCheckingSavedProgress = true,
                 shouldStartPlayback = false,
+                isAudioIncompatible = false,
+                errorInfo = null,
                 errorMessage = null,
             )
         }
-        loadSavedProgress(canonicalProgressKey)
+        loadSavedProgress(resolvedKey)
+    }
+
+    fun onAudioCompatibilityChanged(incompatible: Boolean) {
+        _uiState.update { state ->
+            if (state.isAudioIncompatible == incompatible) {
+                state
+            } else {
+                state.copy(isAudioIncompatible = incompatible)
+            }
+        }
     }
 
     private fun loadLiveChannelMetadata(channelId: Long, incrementTick: Boolean) {
@@ -211,6 +252,7 @@ class PlayerViewModel(
     ) {
         zapJob?.cancel()
         activeStreamUrl = streamUrl
+        hasExplicitProgressKey = false
         activeProgressKey = streamUrl
         activeLiveChannel = null
         lastSavedPositionMs = -1L
@@ -227,6 +269,7 @@ class PlayerViewModel(
             shouldStartPlayback = false,
             isBuffering = true,
             resizeMode = VideoResizeMode.FIT,
+            isAudioIncompatible = false,
         )
         loadSavedProgress(streamUrl)
     }
@@ -296,6 +339,8 @@ class PlayerViewModel(
                     durationMs = 0L,
                     bufferedPositionMs = 0L,
                     resizeMode = VideoResizeMode.FIT,
+                    isAudioIncompatible = false,
+                    errorInfo = null,
                     errorMessage = null,
                 )
             }
@@ -434,20 +479,35 @@ class PlayerViewModel(
         }
     }
 
-    fun onPlayerError(message: String) {
+    fun onPlayerError(info: PlaybackErrorInfo) {
         _uiState.update { state ->
             state.copy(
                 isPlaying = false,
                 isBuffering = false,
-                errorMessage = message,
+                errorInfo = info,
+                errorMessage = info.userMessage,
             )
         }
+    }
+
+    fun onPlayerError(message: String) {
+        onPlayerError(
+            PlaybackErrorInfo(
+                userMessage = message,
+                technicalDetails = null,
+                errorCodeName = null,
+                isCapabilityError = false,
+                canRetry = true,
+            ),
+        )
     }
 
     fun clearError() {
         _uiState.update { state ->
             state.copy(
                 isBuffering = true,
+                isAudioIncompatible = false,
+                errorInfo = null,
                 errorMessage = null,
             )
         }
@@ -568,6 +628,8 @@ class PlayerViewModel(
             liveTvRepository: LiveTvRepository? = null,
             initialLiveChannelId: Long? = null,
             initialProgressKey: String? = null,
+            initialSubtitle: String? = null,
+            initialAttemptId: Long = 0L,
             persistenceScope: CoroutineScope? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -583,6 +645,8 @@ class PlayerViewModel(
                     liveTvRepository = liveTvRepository,
                     initialLiveChannelId = initialLiveChannelId,
                     initialProgressKey = initialProgressKey,
+                    initialSubtitle = initialSubtitle,
+                    initialAttemptId = initialAttemptId,
                     persistenceScope = persistenceScope,
                 ) as T
             }

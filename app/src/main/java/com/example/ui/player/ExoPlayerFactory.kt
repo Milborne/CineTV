@@ -150,6 +150,8 @@ object ExoPlayerFactory {
     fun createLowMemoryPlayer(
         context: Context,
         settings: AppSettings = AppSettings(),
+        videoDiagnosticsListener: VideoDiagnosticsListener? = null,
+        excludedVideoDecoderNames: Set<String> = emptySet(),
     ): ExoPlayer {
         val appContext = context.applicationContext
         val profile = bufferProfileFor(settings.effectiveBufferSize)
@@ -177,7 +179,18 @@ object ExoPlayerFactory {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        return ExoPlayer.Builder(appContext)
+        val renderersFactory = CineTvRenderersFactory(
+            context = appContext,
+            isNonFallbackDolbyVisionProvider = {
+                videoDiagnosticsListener?.snapshot()?.isDolbyVisionProfile5 == true
+            },
+            onDolbyVisionFallback = { status ->
+                videoDiagnosticsListener?.recordDolbyVisionFallback(status)
+            },
+            excludedVideoDecoderNames = excludedVideoDecoderNames,
+        )
+
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
@@ -299,66 +312,16 @@ object ExoPlayerFactory {
         error: androidx.media3.common.PlaybackException,
         isLiveChannel: Boolean,
         fallbackMessage: String,
+        diagnostics: MediaDiagnosticsSnapshot = MediaDiagnosticsSnapshot(),
+        isTorrent: Boolean = false,
     ): String {
-        if (hasCause<TorrentSeekTimeoutException>(error)) {
-            return TorrentErrorMapper.messageFor(TorrentErrorType.SEEK_TIMEOUT)
-        }
-        val httpCause = error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
-        return when (error.errorCode) {
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
-                if (isLiveChannel) {
-                    "Sin conexión a internet o servidor del canal no disponible."
-                } else {
-                    "Sin conexión a internet o no se pudo conectar con el servidor."
-                }
-
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                if (isLiveChannel) {
-                    "Tiempo de espera agotado al conectar con el canal. Intenta de nuevo o cambia de canal."
-                } else {
-                    "Tiempo de espera agotado al cargar el video."
-                }
-
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
-                val status = httpCause?.responseCode
-                when {
-                    status == 404 && isLiveChannel ->
-                        "El canal no fue encontrado en el servidor (HTTP 404)."
-                    status == 404 ->
-                        "El video no fue encontrado en el servidor (HTTP 404)."
-                    status != null && isLiveChannel ->
-                        "El canal no está disponible en este momento (HTTP $status)."
-                    status != null ->
-                        "El servidor devolvió un error HTTP $status al cargar el video."
-                    isLiveChannel ->
-                        "El canal no está disponible en este momento."
-                    else ->
-                        "El servidor devolvió un error al cargar el video."
-                }
-            }
-
-            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
-            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-            -> if (isLiveChannel) {
-                "Formato de transmisión no compatible o señal temporalmente caída."
-            } else {
-                "Formato de video no compatible."
-            }
-
-            else -> fallbackMessage
-        }
-    }
-
-    private inline fun <reified T : Throwable> hasCause(error: Throwable?): Boolean {
-        var current = error
-        var depth = 0
-        while (current != null && depth < 8) {
-            if (current is T) return true
-            current = current.cause
-            depth++
-        }
-        return false
+        return PlaybackErrorMapper.map(
+            error = error,
+            diagnostics = diagnostics,
+            isLiveChannel = isLiveChannel,
+            isTorrent = isTorrent,
+            fallbackMessage = fallbackMessage,
+        ).userMessage
     }
 }
 

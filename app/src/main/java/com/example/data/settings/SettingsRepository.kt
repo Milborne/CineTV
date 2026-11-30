@@ -103,6 +103,46 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setTorrentMaxCacheSize(size: TorrentMaxCacheSize) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TORRENT_MAX_CACHE_SIZE] = size.storageValue
+        }
+    }
+
+    suspend fun setTorrentDownloadLimit(limit: TorrentDownloadLimit) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TORRENT_DOWNLOAD_LIMIT] = limit.storageValue
+        }
+    }
+
+    suspend fun setTorrentUploadLimit(limit: TorrentUploadLimit) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TORRENT_UPLOAD_LIMIT] = limit.storageValue
+        }
+    }
+
+    suspend fun setTorrentWifiOnly(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TORRENT_WIFI_ONLY] = enabled
+        }
+    }
+
+    suspend fun setTorrentDeleteOnExit(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TORRENT_DELETE_ON_EXIT] = enabled
+        }
+    }
+
+    suspend fun setExcludedStreamAddonIds(excludedIds: Set<Long>) {
+        dataStore.edit { prefs ->
+            if (excludedIds.isEmpty()) {
+                prefs.remove(Keys.EXCLUDED_STREAM_ADDON_IDS)
+            } else {
+                prefs[Keys.EXCLUDED_STREAM_ADDON_IDS] = excludedIds.map { it.toString() }.toSet()
+            }
+        }
+    }
+
     suspend fun setDefaultIptvListId(listId: Long?) {
         dataStore.edit { prefs ->
             if (listId == null) {
@@ -248,6 +288,15 @@ class SettingsRepository(
             epgUrl = this[Keys.EPG_URL].orEmpty(),
             listLastUpdatedMs = lastUpdatedMap.toMap(),
             hiddenCategoriesByList = hiddenMap.toMap(),
+            torrentMaxCacheSize = TorrentMaxCacheSize.fromStorage(this[Keys.TORRENT_MAX_CACHE_SIZE]),
+            torrentDownloadLimit = TorrentDownloadLimit.fromStorage(this[Keys.TORRENT_DOWNLOAD_LIMIT]),
+            torrentUploadLimit = TorrentUploadLimit.fromStorage(this[Keys.TORRENT_UPLOAD_LIMIT]),
+            torrentWifiOnly = this[Keys.TORRENT_WIFI_ONLY] ?: true,
+            torrentDeleteOnExit = this[Keys.TORRENT_DELETE_ON_EXIT] ?: true,
+            excludedStreamAddonIds = this[Keys.EXCLUDED_STREAM_ADDON_IDS]
+                .orEmpty()
+                .mapNotNull { it.toLongOrNull() }
+                .toSet(),
         )
     }
 
@@ -264,6 +313,12 @@ class SettingsRepository(
         val DEFAULT_IPTV_LIST_ID = longPreferencesKey("default_iptv_list_id")
         val IPTV_AUTO_UPDATE_INTERVAL = stringPreferencesKey("iptv_auto_update_interval")
         val EPG_URL = stringPreferencesKey("epg_url")
+        val TORRENT_MAX_CACHE_SIZE = stringPreferencesKey("torrent_max_cache_size")
+        val TORRENT_DOWNLOAD_LIMIT = stringPreferencesKey("torrent_download_limit")
+        val TORRENT_UPLOAD_LIMIT = stringPreferencesKey("torrent_upload_limit")
+        val TORRENT_WIFI_ONLY = booleanPreferencesKey("torrent_wifi_only")
+        val TORRENT_DELETE_ON_EXIT = booleanPreferencesKey("torrent_delete_on_exit")
+        val EXCLUDED_STREAM_ADDON_IDS = stringSetPreferencesKey("excluded_stream_addon_ids")
 
         const val LAST_UPDATED_PREFIX = "iptv_last_updated_"
         const val HIDDEN_CATEGORIES_PREFIX = "iptv_hidden_categories_"

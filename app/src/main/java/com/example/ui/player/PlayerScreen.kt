@@ -5,21 +5,36 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,19 +64,26 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.example.CineTvApplication
 import com.example.R
+import com.example.data.diagnostics.BreadcrumbLogger
 import com.example.data.local.AppDatabase
+import com.example.data.player.DeviceVideoCapabilitiesProvider
 import com.example.data.repository.LiveTvRepository
 import com.example.data.repository.MediaRepository
 import com.example.data.settings.AppSettings
 import com.example.data.settings.SettingsRepository
+import com.example.data.torrent.TorrentEngine
+import com.example.data.torrent.TorrentEngineState
+import com.example.data.torrent.TorrentEngineStatus
 import com.example.data.torrent.TorrentErrorMapper
+import com.example.data.torrent.TorrentErrorType
+import com.example.data.torrent.TorrentPlaybackCoordinator
 import com.example.data.torrent.TorrentSourceParser
-import com.example.data.torrent.TorrentStreamState
-import com.example.data.torrent.TorrentStreamingSession
+import com.example.data.torrent.TorrentStartConfig
 import com.example.ui.util.LockLandscapeOrientationEffect
 import com.example.ui.util.findActivity
 import com.example.ui.util.rememberIsTelevisionDevice
 import com.example.ui.util.tvOverscanSafePadding
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 
 private const val CONTROLS_AUTO_HIDE_MS = 4_000L
@@ -69,16 +91,21 @@ private const val PLAYBACK_POLL_INTERVAL_MS = 500L
 private const val SEEK_BADGE_DURATION_MS = 900L
 private const val RESIZE_BADGE_DURATION_MS = 1_600L
 private const val LIVE_ZAP_OVERLAY_DURATION_MS = 3_000L
+private const val MAX_DECODER_FALLBACK_ATTEMPTS = 2
+private val NEXT_PLAYER_ATTEMPT_ID = AtomicLong(1L)
 
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     streamUrl: String,
     title: String = stringResource(R.string.player_default_title),
+    subtitle: String? = null,
     sessionId: Long = 0L,
     liveChannelId: Long? = null,
     requestHeaders: Map<String, String> = emptyMap(),
     progressKey: String? = null,
+    torrentFileIdx: Int? = null,
+    torrentEngineOverride: TorrentEngine? = null,
     onLiveChannelChanged: (Long) -> Unit = {},
     onChooseAnotherSource: (() -> Unit)? = null,
     onExit: () -> Unit,
@@ -121,10 +148,13 @@ fun PlayerScreen(
     PlayerSessionScreen(
         initialStreamUrl = streamUrl,
         initialTitle = title,
+        initialSubtitle = subtitle,
         sessionId = sessionId,
         initialLiveChannelId = liveChannelId,
         requestHeaders = requestHeaders,
         initialProgressKey = progressKey,
+        torrentFileIdx = torrentFileIdx,
+        torrentEngineOverride = torrentEngineOverride,
         initialSettings = resolvedSettings,
         settingsRepository = settingsRepository,
         onLiveChannelChanged = onLiveChannelChanged,
@@ -139,10 +169,13 @@ fun PlayerScreen(
 private fun PlayerSessionScreen(
     initialStreamUrl: String,
     initialTitle: String,
+    initialSubtitle: String?,
     sessionId: Long,
     initialLiveChannelId: Long?,
     requestHeaders: Map<String, String>,
     initialProgressKey: String?,
+    torrentFileIdx: Int?,
+    torrentEngineOverride: TorrentEngine?,
     initialSettings: AppSettings,
     settingsRepository: SettingsRepository,
     onLiveChannelChanged: (Long) -> Unit,
@@ -151,21 +184,50 @@ private fun PlayerSessionScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isTelevision = rememberIsTelevisionDevice()
+
+    val isTorrentSource = remember(initialStreamUrl, initialLiveChannelId) {
+        initialLiveChannelId == null && TorrentSourceParser.isTorrentSource(initialStreamUrl)
+    }
+    var torrentRetryTick by remember(sessionId) { mutableIntStateOf(0) }
+    val activeAttemptId = remember(sessionId, torrentRetryTick) {
+        NEXT_PLAYER_ATTEMPT_ID.getAndIncrement()
+    }
+
+    LaunchedEffect(activeAttemptId) {
+        BreadcrumbLogger.log(
+            "attempt_started",
+            "attemptId=$activeAttemptId isTorrent=$isTorrentSource isLive=${initialLiveChannelId != null}",
+        )
+    }
+
     val viewModel = rememberPlayerViewModel(
+        attemptId = activeAttemptId,
         streamUrl = initialStreamUrl,
         title = initialTitle,
+        subtitle = initialSubtitle,
         liveChannelId = initialLiveChannelId,
         progressKey = initialProgressKey,
         settingsRepository = settingsRepository,
     )
-    LaunchedEffect(sessionId, initialStreamUrl, initialTitle, initialLiveChannelId, initialProgressKey) {
+    LaunchedEffect(
+        activeAttemptId,
+        sessionId,
+        initialStreamUrl,
+        initialTitle,
+        initialSubtitle,
+        initialLiveChannelId,
+        initialProgressKey,
+    ) {
         viewModel.openStream(
             streamUrl = initialStreamUrl,
             title = initialTitle,
             sessionId = sessionId,
             liveChannelId = initialLiveChannelId,
             progressKey = initialProgressKey,
+            subtitle = initialSubtitle,
+            attemptId = activeAttemptId,
         )
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -175,7 +237,7 @@ private fun PlayerSessionScreen(
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
 
-    var controlsVisible by remember(sessionId) { mutableStateOf(false) }
+    var controlsVisible by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
     var interactionTick by remember(sessionId) { mutableIntStateOf(0) }
     var seekFeedbackDelta by remember(sessionId) { mutableStateOf<Int?>(null) }
     var seekFeedbackTick by remember(sessionId) { mutableIntStateOf(0) }
@@ -183,87 +245,179 @@ private fun PlayerSessionScreen(
     var resizeFeedbackTick by remember(sessionId) { mutableIntStateOf(0) }
     var zapOverlayVisible by remember(sessionId) { mutableStateOf(initialLiveChannelId != null) }
     var zapOverlayTick by remember(sessionId) { mutableIntStateOf(if (initialLiveChannelId != null) 1 else 0) }
-    var lastLoadedStreamUrl by remember(sessionId) { mutableStateOf(initialStreamUrl) }
+    var lastLoadedStreamUrl by remember(sessionId, torrentRetryTick) { mutableStateOf(initialStreamUrl) }
 
-    val isTorrentSource = remember(initialStreamUrl, initialLiveChannelId) {
-        initialLiveChannelId == null && TorrentSourceParser.isTorrentSource(initialStreamUrl)
+    val torrentStartConfig = remember(initialSettings) {
+        TorrentStartConfig.fromSettings(initialSettings)
     }
-    var torrentRetryTick by remember(sessionId) { mutableIntStateOf(0) }
-    var torrentMediaAttached by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var decoderFallbackTick by remember(sessionId, torrentRetryTick) { mutableIntStateOf(0) }
+    var excludedVideoDecoders by remember(sessionId, torrentRetryTick) { mutableStateOf<Set<String>>(emptySet()) }
+    var isTryingFallbackDecoder by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var fallbackResumePositionMs by remember(sessionId, torrentRetryTick) { mutableLongStateOf(0L) }
+    var torrentMediaAttached by remember(sessionId, torrentRetryTick, decoderFallbackTick) { mutableStateOf(false) }
+    var showTorrentWifiOnlyDialog by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
 
-    // Sesión perezosa de libtorrent4j: solo existe cuando la fuente es un magnet o .torrent.
-    val torrentSession = remember(sessionId, torrentRetryTick, isTorrentSource) {
-        if (isTorrentSource) {
-            TorrentStreamingSession(
-                context = context.applicationContext,
-                sessionToken = "${sessionId}_$torrentRetryTick",
-                userLowMemoryMode = initialSettings.lowMemoryMode,
-            )
-        } else {
-            null
-        }
-    }
-    val torrentState by if (torrentSession != null) {
-        torrentSession.state.collectAsStateWithLifecycle()
-    } else {
-        remember { mutableStateOf<TorrentStreamState>(TorrentStreamState.Idle) }
+    val videoDiagnosticsListener = remember(sessionId, torrentRetryTick) {
+        VideoDiagnosticsListener(
+            labelProvider = { viewModel.uiState.value.title },
+        )
     }
 
-    LaunchedEffect(torrentSession, initialStreamUrl) {
-        torrentSession?.start(initialStreamUrl)
-    }
-
-    // Una sola instancia de ExoPlayer por sesión: las cabeceras HTTP se aplican solo al MediaSource de este stream.
-    val exoPlayer = remember(sessionId) {
+    // Instancia de ExoPlayer desacoplada del ciclo de vida del torrent para poder cambiar a un
+    // decodificador alternativo sin reiniciar ni descartar lo ya descargado del torrent.
+    val exoPlayer = remember(sessionId, torrentRetryTick, decoderFallbackTick) {
         ExoPlayerFactory.createLowMemoryPlayer(
             context = context,
             settings = initialSettings,
+            videoDiagnosticsListener = videoDiagnosticsListener,
+            excludedVideoDecoderNames = excludedVideoDecoders,
         ).apply {
             if (!isTorrentSource) {
+                val activeUrl = if (decoderFallbackTick > 0) lastLoadedStreamUrl else initialStreamUrl
                 if (initialLiveChannelId == null && requestHeaders.isNotEmpty()) {
                     setMediaSource(
                         ExoPlayerFactory.buildHttpMediaSource(
                             context = context,
-                            streamUrl = initialStreamUrl,
+                            streamUrl = activeUrl,
                             requestHeaders = requestHeaders,
                         ),
                     )
                 } else {
-                    setMediaItem(ExoPlayerFactory.buildMediaItem(initialStreamUrl))
+                    setMediaItem(ExoPlayerFactory.buildMediaItem(activeUrl))
                 }
-                playWhenReady = initialLiveChannelId != null
+                if (decoderFallbackTick > 0 && initialLiveChannelId == null && fallbackResumePositionMs > 0L) {
+                    seekTo(fallbackResumePositionMs)
+                }
+                playWhenReady = initialLiveChannelId != null || decoderFallbackTick > 0
                 prepare()
             }
         }
     }
 
-    // Vincular TorrentDataSource al ExoPlayer existente apenas el buffer inicial del torrent esté listo.
-    LaunchedEffect(torrentState, torrentSession, torrentRetryTick) {
-        val currentTorrentState = torrentState
-        when (currentTorrentState) {
-            is TorrentStreamState.ReadyToPlay -> {
-                if (!torrentMediaAttached) {
+    val audioDiagnosticsListener = remember(sessionId, torrentRetryTick) {
+        AudioDiagnosticsListener(
+            channelLabelProvider = { viewModel.uiState.value.title },
+            onAudioCompatibilityChanged = { incompatible ->
+                viewModel.onAudioCompatibilityChanged(incompatible)
+            },
+        )
+    }
+
+    fun persistCurrentProgress(force: Boolean) {
+        if (viewModel.uiState.value.isLiveChannel) return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.takeIf { it > 0L } ?: uiState.durationMs
+        viewModel.saveProgress(positionMs = pos, durationMs = dur, force = force)
+    }
+
+    // Motor torrent perezoso detrás de la interfaz TorrentEngine: nunca se crea si no es fuente torrent.
+    val torrentInitResult = remember(sessionId, torrentRetryTick, isTorrentSource, torrentEngineOverride) {
+        if (!isTorrentSource) {
+            null
+        } else {
+            runCatching {
+                val engine = torrentEngineOverride
+                    ?: (context.applicationContext as? CineTvApplication)?.torrentEngine
+                    ?: throw IllegalStateException("Motor torrent no inicializado")
+                TorrentPlaybackCoordinator(
+                    engine = engine,
+                    scope = coroutineScope,
+                    onBackgroundGraceExpired = {
+                        persistCurrentProgress(force = true)
+                        exoPlayer.stop()
+                        onExit()
+                    },
+                )
+            }
+        }
+    }
+    val torrentCoordinator = torrentInitResult?.getOrNull()
+    val torrentInitError = torrentInitResult?.exceptionOrNull()
+    val torrentState by if (torrentCoordinator != null) {
+        torrentCoordinator.state.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(TorrentEngineState()) }
+    }
+
+    LaunchedEffect(torrentInitError) {
+        if (torrentInitError != null) {
+            controlsVisible = false
+            val (type, message) = TorrentErrorMapper.mapThrowable(torrentInitError)
+            val errorInfo = PlaybackErrorMapper.fromTorrentError(
+                type = type,
+                message = message,
+            )
+            BreadcrumbLogger.log("torrent_init_error", errorInfo.technicalDetails)
+            viewModel.onPlayerError(errorInfo)
+        }
+    }
+
+    LaunchedEffect(torrentCoordinator, initialStreamUrl, torrentFileIdx, torrentStartConfig) {
+        torrentCoordinator?.start(
+            magnet = initialStreamUrl,
+            fileIdx = torrentFileIdx,
+            config = torrentStartConfig,
+        )
+    }
+
+    // Vincular TorrentDataSource al ExoPlayer activo apenas el buffer inicial del torrent esté listo
+    // (también se reutiliza automáticamente al cambiar a un decodificador de respaldo sin reiniciar el torrent).
+    LaunchedEffect(torrentState, torrentCoordinator, torrentRetryTick, decoderFallbackTick) {
+        when (torrentState.status) {
+            TorrentEngineStatus.READY -> {
+                val pieceAccess = torrentState.playableSource
+                if (!torrentMediaAttached && pieceAccess != null) {
                     torrentMediaAttached = true
+                    val selectedExt = torrentState.selectedFileName
+                        ?.substringAfterLast('.', "")
+                        ?.takeIf { it.isNotBlank() }
                     val mediaSource = ExoPlayerFactory.buildTorrentMediaSource(
-                        pieceAccess = currentTorrentState.pieceAccess,
+                        pieceAccess = pieceAccess,
                         onWaitingForPiecesChanged = { waiting ->
-                            torrentSession?.onDataSourceWaitingChanged(waiting)
+                            torrentCoordinator?.onPlaybackBufferingChanged(waiting)
                         },
                     )
                     exoPlayer.stop()
+                    audioDiagnosticsListener.resetForNewStream()
+                    videoDiagnosticsListener.resetForNewStream(containerExtensionHint = selectedExt)
                     exoPlayer.setMediaSource(mediaSource)
+                    if (decoderFallbackTick > 0 && fallbackResumePositionMs > 0L) {
+                        exoPlayer.seekTo(fallbackResumePositionMs)
+                    }
                     exoPlayer.prepare()
-                    exoPlayer.playWhenReady = false
-                    viewModel.onTorrentReadyToPlay(
-                        fileName = currentTorrentState.fileName,
-                        canonicalProgressKey = currentTorrentState.canonicalProgressKey,
-                    )
+                    if (decoderFallbackTick > 0) {
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                    } else {
+                        exoPlayer.playWhenReady = false
+                        viewModel.onTorrentReadyToPlay(
+                            fileName = torrentState.selectedFileName ?: uiState.title,
+                            canonicalProgressKey = torrentState.canonicalProgressKey.orEmpty(),
+                        )
+                    }
                 }
             }
 
-            is TorrentStreamState.Error -> {
-                viewModel.onPlayerError(currentTorrentState.message)
+            TorrentEngineStatus.ERROR -> {
                 controlsVisible = false
+                isTryingFallbackDecoder = false
+                if (torrentState.errorType == TorrentErrorType.WIFI_ONLY_BLOCKED) {
+                    showTorrentWifiOnlyDialog = true
+                } else {
+                    val selectedExt = torrentState.selectedFileName
+                        ?.substringAfterLast('.', "")
+                        ?.takeIf { it.isNotBlank() }
+                    val errorInfo = PlaybackErrorMapper.fromTorrentError(
+                        type = torrentState.errorType,
+                        message = torrentState.errorMessage ?: genericErrorText,
+                        containerExtensionHint = selectedExt,
+                        peers = torrentState.peers,
+                        pieceLengthBytes = torrentState.pieceLengthBytes.takeIf { it > 0 },
+                        downloadSpeedBytesPerSec = torrentState.downloadSpeedBytesPerSec.takeIf { it > 0L },
+                    )
+                    BreadcrumbLogger.log("torrent_playback_error", errorInfo.technicalDetails)
+                    viewModel.onPlayerError(errorInfo)
+                }
             }
 
             else -> Unit
@@ -280,6 +434,8 @@ private fun PlayerSessionScreen(
             if (uiState.streamUrl != lastLoadedStreamUrl) {
                 resizeFeedbackMode = null
                 lastLoadedStreamUrl = uiState.streamUrl
+                audioDiagnosticsListener.resetForNewStream()
+                videoDiagnosticsListener.resetForNewStream()
                 exoPlayer.stop()
                 exoPlayer.setMediaItem(ExoPlayerFactory.buildMediaItem(uiState.streamUrl))
                 exoPlayer.prepare()
@@ -288,6 +444,8 @@ private fun PlayerSessionScreen(
         } else if (!uiState.isLiveChannel && !isTorrentSource && uiState.streamUrl != lastLoadedStreamUrl) {
             resizeFeedbackMode = null
             lastLoadedStreamUrl = uiState.streamUrl
+            audioDiagnosticsListener.resetForNewStream()
+            videoDiagnosticsListener.resetForNewStream()
             exoPlayer.stop()
             if (requestHeaders.isNotEmpty()) {
                 exoPlayer.setMediaSource(
@@ -319,17 +477,10 @@ private fun PlayerSessionScreen(
         }
     }
 
-    fun persistCurrentProgress(force: Boolean) {
-        if (viewModel.uiState.value.isLiveChannel) return
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val dur = exoPlayer.duration.takeIf { it > 0L } ?: uiState.durationMs
-        viewModel.saveProgress(positionMs = pos, durationMs = dur, force = force)
-    }
-
     fun saveAndExitTo(action: () -> Unit) {
         persistCurrentProgress(force = true)
         exoPlayer.stop()
-        torrentSession?.stopAndCleanup()
+        torrentCoordinator?.stop()
         action()
     }
 
@@ -381,9 +532,27 @@ private fun PlayerSessionScreen(
         triggerControlsVisible()
     }
 
-    // Listener del motor ExoPlayer
+    // Garantizar limpieza del motor torrent cuando cambia la instancia (reintento o salida).
+    // Declarado ANTES de DisposableEffect(exoPlayer) para que al salir de la pantalla Compose libere
+    // primero ExoPlayer (cierra TorrentDataSource) y luego detenga el motor torrent.
+    DisposableEffect(torrentCoordinator) {
+        onDispose {
+            torrentCoordinator?.stop()
+        }
+    }
+
+    // Listener del motor ExoPlayer (desacoplado de torrentCoordinator para permitir cambio de decodificador)
     DisposableEffect(exoPlayer) {
+        var loggedFirstTorrentFrame = false
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                isTryingFallbackDecoder = false
+                if (isTorrentSource && !loggedFirstTorrentFrame) {
+                    loggedFirstTorrentFrame = true
+                    BreadcrumbLogger.log("first_video_frame_rendered")
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 viewModel.updatePlaybackSnapshot(
                     isPlaying = isPlaying,
@@ -399,12 +568,15 @@ private fun PlayerSessionScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val duration = exoPlayer.duration.coerceAtLeast(0L)
-                if (playbackState == Player.STATE_READY && !viewModel.uiState.value.isLiveChannel) {
-                    val pendingSeek = viewModel.uiState.value.pendingSeekPositionMs
-                    if (pendingSeek != null) {
-                        val clamped = PlayerViewModel.clampSeekPosition(pendingSeek, duration)
-                        exoPlayer.seekTo(clamped)
-                        viewModel.consumePendingSeek()
+                if (playbackState == Player.STATE_READY) {
+                    isTryingFallbackDecoder = false
+                    if (!viewModel.uiState.value.isLiveChannel) {
+                        val pendingSeek = viewModel.uiState.value.pendingSeekPositionMs
+                        if (pendingSeek != null) {
+                            val clamped = PlayerViewModel.clampSeekPosition(pendingSeek, duration)
+                            exoPlayer.seekTo(clamped)
+                            viewModel.consumePendingSeek()
+                        }
                     }
                 }
                 if (playbackState == Player.STATE_ENDED) {
@@ -426,36 +598,76 @@ private fun PlayerSessionScreen(
             override fun onPlayerError(error: PlaybackException) {
                 val isLive = viewModel.uiState.value.isLiveChannel
                 val fallback = if (isLive) liveGenericErrorText else genericErrorText
-                val detail = ExoPlayerFactory.mapPlaybackErrorToSpanish(
+                val snap = videoDiagnosticsListener.snapshot()
+                val errorInfo = PlaybackErrorMapper.map(
                     error = error,
+                    diagnostics = snap,
                     isLiveChannel = isLive,
+                    isTorrent = isTorrentSource,
                     fallbackMessage = fallback,
                 )
-                viewModel.onPlayerError(detail)
+
+                val failingDecoder = errorInfo.failingDecoderName
+                val shouldTryFallback = errorInfo.canTryFallbackDecoder &&
+                    failingDecoder != null &&
+                    excludedVideoDecoders.size < MAX_DECODER_FALLBACK_ATTEMPTS &&
+                    excludedVideoDecoders.none { it.equals(failingDecoder, ignoreCase = true) }
+
+                if (shouldTryFallback) {
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    fallbackResumePositionMs = resumePos
+                    val nextExcluded = excludedVideoDecoders + failingDecoder
+                    excludedVideoDecoders = nextExcluded
+                    isTryingFallbackDecoder = true
+                    BreadcrumbLogger.log(
+                        "video_decoder_runtime_fallback",
+                        "failed=$failingDecoder attempt=${nextExcluded.size} code=${errorInfo.errorCodeName ?: "unknown"}",
+                    )
+                    decoderFallbackTick++
+                    return
+                }
+
+                isTryingFallbackDecoder = false
+                if (errorInfo.isVideoDecoderFailure) {
+                    DeviceVideoCapabilitiesProvider.recordRuntimeVideoFailure(
+                        mimeType = snap.videoMimeType,
+                        is10Bit = snap.bitDepth >= 10,
+                        width = snap.videoWidth,
+                        height = snap.videoHeight,
+                    )
+                }
+                BreadcrumbLogger.log(
+                    "playback_error",
+                    errorInfo.technicalDetails ?: errorInfo.errorCodeName,
+                )
+                if (isTorrentSource) {
+                    exoPlayer.stop()
+                    torrentCoordinator?.stop()
+                }
+                viewModel.onPlayerError(errorInfo)
                 controlsVisible = false
             }
         }
         exoPlayer.addListener(listener)
+        exoPlayer.addAnalyticsListener(audioDiagnosticsListener)
+        exoPlayer.addAnalyticsListener(videoDiagnosticsListener)
         onDispose {
             persistCurrentProgress(force = true)
+            exoPlayer.removeAnalyticsListener(videoDiagnosticsListener)
+            exoPlayer.removeAnalyticsListener(audioDiagnosticsListener)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            torrentSession?.stopAndCleanup()
-        }
-    }
-
-    // Garantizar limpieza del motor torrent cuando cambia la instancia (p. ej. reintento o salida)
-    DisposableEffect(torrentSession) {
-        onDispose {
-            if (torrentSession != null) {
-                exoPlayer.stop()
-                torrentSession.stopAndCleanup()
-            }
         }
     }
 
     // Inicia reproducción una vez resuelta la consulta inicial en Room (o inmediato en vivo)
-    LaunchedEffect(uiState.shouldStartPlayback, uiState.pendingSeekPositionMs, uiState.errorMessage, torrentMediaAttached) {
+    LaunchedEffect(
+        exoPlayer,
+        uiState.shouldStartPlayback,
+        uiState.pendingSeekPositionMs,
+        uiState.errorMessage,
+        torrentMediaAttached,
+    ) {
         if (isTorrentSource && !torrentMediaAttached) {
             return@LaunchedEffect
         }
@@ -477,28 +689,26 @@ private fun PlayerSessionScreen(
         }
     }
 
-    // Gestión de ciclo de vida de la Activity (pausa en ON_PAUSE; detiene sesión torrent en ON_STOP)
+    // Gestión de ciclo de vida de la Activity:
+    // - ON_PAUSE: pausa ExoPlayer e inicia el periodo de gracia de 15 s en segundo plano para torrents.
+    // - ON_RESUME: cancela el periodo de gracia y reanuda la sesión torrent.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, exoPlayer, torrentSession) {
+    DisposableEffect(lifecycleOwner, exoPlayer, torrentCoordinator) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     persistCurrentProgress(force = true)
                     exoPlayer.pause()
-                    torrentSession?.pause()
+                    torrentCoordinator?.onEnterBackground()
                 }
 
                 Lifecycle.Event.ON_STOP -> {
                     persistCurrentProgress(force = true)
                     exoPlayer.pause()
-                    if (torrentSession != null) {
-                        exoPlayer.stop()
-                        torrentSession.stopAndCleanup()
-                    }
                 }
 
                 Lifecycle.Event.ON_RESUME -> {
-                    torrentSession?.resume()
+                    torrentCoordinator?.onReturnForeground()
                 }
 
                 else -> Unit
@@ -545,15 +755,19 @@ private fun PlayerSessionScreen(
     // Ocultar automáticamente los controles tras 4 s si está reproduciendo
     val isTorrentPrePlaybackOverlay = isTorrentSource &&
         uiState.errorMessage == null &&
+        !showTorrentWifiOnlyDialog &&
         (
-            torrentState is TorrentStreamState.CheckingResources ||
-                torrentState is TorrentStreamState.SearchingPeers ||
-                torrentState is TorrentStreamState.AwaitingFileSelection ||
-                torrentState is TorrentStreamState.Buffering ||
-                (torrentState is TorrentStreamState.Idle && !torrentMediaAttached)
+            torrentState.status == TorrentEngineStatus.CHECKING_RESOURCES ||
+                torrentState.status == TorrentEngineStatus.CONNECTING ||
+                torrentState.status == TorrentEngineStatus.DOWNLOADING_METADATA ||
+                torrentState.status == TorrentEngineStatus.BUFFERING ||
+                (torrentState.status == TorrentEngineStatus.IDLE && !torrentMediaAttached)
             )
     val isBlockingOverlay =
-        uiState.isShowingResumePrompt || uiState.errorMessage != null || isTorrentPrePlaybackOverlay
+        uiState.isShowingResumePrompt ||
+            uiState.errorMessage != null ||
+            showTorrentWifiOnlyDialog ||
+            isTorrentPrePlaybackOverlay
     LaunchedEffect(controlsVisible, interactionTick, uiState.isPlaying, isBlockingOverlay) {
         if (controlsVisible && uiState.isPlaying && !isBlockingOverlay) {
             delay(CONTROLS_AUTO_HIDE_MS)
@@ -794,12 +1008,12 @@ private fun PlayerSessionScreen(
                 .testTag("player_hud_safe_area"),
         ) {
             // Indicador de carga mientras hace buffering sin modal bloqueante
-            val readyTorrentState = torrentState as? TorrentStreamState.ReadyToPlay
+            val isReadyTorrent = torrentState.status == TorrentEngineStatus.READY
             if (!isBlockingOverlay) {
-                if (readyTorrentState != null && readyTorrentState.isBufferingMore) {
+                if (isReadyTorrent && torrentState.isSeekingBuffer) {
                     TorrentSeekingOverlay(
-                        peers = readyTorrentState.peers,
-                        downloadRateBytesPerSec = readyTorrentState.downloadRateBytesPerSec,
+                        peers = torrentState.peers,
+                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 } else if (uiState.isBuffering) {
@@ -847,9 +1061,54 @@ private fun PlayerSessionScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 84.dp),
             )
-        }
 
-        val readyTorrentState = torrentState as? TorrentStreamState.ReadyToPlay
+            // Aviso compacto no bloqueante si ninguna pista de audio puede decodificarse
+            AudioIncompatibleBadge(
+                visible = uiState.isAudioIncompatible && !isBlockingOverlay && uiState.errorMessage == null,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 78.dp, end = 24.dp),
+            )
+
+            // Píldora breve mientras se intenta un decodificador de video alternativo sin perder el buffer
+            AnimatedVisibility(
+                visible = isTryingFallbackDecoder && uiState.errorMessage == null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 24.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    ),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.testTag("player_fallback_decoder_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = stringResource(R.string.player_trying_fallback_decoder),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
 
         // Controles ligeros en Compose para D-Pad
         TvPlayerControlsOverlay(
@@ -891,20 +1150,22 @@ private fun PlayerSessionScreen(
             } else {
                 null
             },
-            torrentTelemetryText = readyTorrentState?.let { ready ->
+            torrentTelemetryText = if (torrentState.status == TorrentEngineStatus.READY) {
                 stringResource(
                     R.string.torrent_hud_telemetry,
-                    ready.peers,
-                    TorrentErrorMapper.formatSpeedBytesPerSec(ready.downloadRateBytesPerSec),
+                    torrentState.peers,
+                    TorrentErrorMapper.formatSpeedBytesPerSec(torrentState.downloadSpeedBytesPerSec),
                 )
+            } else {
+                null
             },
         )
 
-        // Overlays de estado y selector de archivo del motor de torrents (antes de iniciar video)
+        // Overlays de estado del motor de torrents (antes de iniciar video)
         if (isTorrentPrePlaybackOverlay) {
-            when (val currentTorrent = torrentState) {
-                TorrentStreamState.Idle,
-                TorrentStreamState.CheckingResources,
+            when (torrentState.status) {
+                TorrentEngineStatus.IDLE,
+                TorrentEngineStatus.CHECKING_RESOURCES,
                 -> {
                     TorrentStatusOverlay(
                         statusLabel = stringResource(R.string.torrent_status_checking),
@@ -916,49 +1177,57 @@ private fun PlayerSessionScreen(
                     )
                 }
 
-                is TorrentStreamState.SearchingPeers -> {
+                TorrentEngineStatus.CONNECTING -> {
                     TorrentStatusOverlay(
-                        statusLabel = stringResource(R.string.torrent_status_searching_peers),
-                        title = currentTorrent.displayName ?: uiState.title,
-                        peers = currentTorrent.peers,
-                        downloadRateBytesPerSec = currentTorrent.downloadRateBytesPerSec,
+                        statusLabel = stringResource(R.string.torrent_status_connecting),
+                        title = torrentState.title ?: uiState.title,
+                        peers = torrentState.peers,
+                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
                         bufferProgressPercent = null,
                         onCancel = { saveAndExit() },
                     )
                 }
 
-                is TorrentStreamState.AwaitingFileSelection -> {
-                    TorrentFileSelectionOverlay(
-                        torrentName = currentTorrent.torrentName,
-                        candidates = currentTorrent.candidates,
-                        onSelectFile = { chosen ->
-                            torrentSession?.selectVideoFile(chosen.index)
-                        },
-                        onCancel = { saveAndExit() },
-                    )
-                }
-
-                is TorrentStreamState.Buffering -> {
+                TorrentEngineStatus.DOWNLOADING_METADATA -> {
                     TorrentStatusOverlay(
-                        statusLabel = stringResource(
-                            if (currentTorrent.isSeeking) {
-                                R.string.torrent_status_seeking_pieces
-                            } else {
-                                R.string.torrent_status_downloading_to_play
-                            },
-                        ),
-                        title = currentTorrent.fileName,
-                        peers = currentTorrent.peers,
-                        downloadRateBytesPerSec = currentTorrent.downloadRateBytesPerSec,
-                        bufferProgressPercent = currentTorrent.bufferProgressPercent,
+                        statusLabel = stringResource(R.string.torrent_status_metadata),
+                        title = torrentState.title ?: uiState.title,
+                        peers = torrentState.peers,
+                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                        bufferProgressPercent = null,
                         onCancel = { saveAndExit() },
                     )
                 }
 
-                is TorrentStreamState.ReadyToPlay,
-                is TorrentStreamState.Error,
+                TorrentEngineStatus.BUFFERING -> {
+                    TorrentStatusOverlay(
+                        statusLabel = stringResource(R.string.torrent_status_downloading_to_play),
+                        title = uiState.title.ifBlank { torrentState.selectedFileName.orEmpty() },
+                        peers = torrentState.peers,
+                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                        bufferProgressPercent = torrentState.bufferedPercent,
+                        onCancel = { saveAndExit() },
+                        isSlowDownload = torrentState.isSlowDownloadWarning,
+                        onKeepWaiting = { torrentCoordinator?.dismissSlowDownloadWarning() },
+                        onChooseAnotherSource = onChooseAnotherSource?.let { chooseAnother ->
+                            { saveAndExitTo(chooseAnother) }
+                        },
+                    )
+                }
+
+                TorrentEngineStatus.READY,
+                TorrentEngineStatus.ERROR,
                 -> Unit
             }
+        }
+
+        if (showTorrentWifiOnlyDialog) {
+            TorrentWifiOnlyDialog(
+                onDismiss = {
+                    showTorrentWifiOnlyDialog = false
+                    saveAndExit()
+                },
+            )
         }
 
         // Overlay de Room: "¿Reanudar desde el minuto X?" (nunca para canales en vivo)
@@ -990,37 +1259,25 @@ private fun PlayerSessionScreen(
             )
         }
 
-        // Overlay de error recuperable (en vivo permite reintentar o cambiar de canal; en VOD permite elegir otra fuente)
+        // Overlay de error recuperable con detalles técnicos sanitizados y foco adaptativo
         val errorMessage = uiState.errorMessage
         if (errorMessage != null) {
             PlayerErrorOverlay(
                 message = errorMessage,
+                technicalDetails = uiState.errorInfo?.technicalDetails,
+                canRetry = uiState.errorInfo?.canRetry ?: true,
                 isLiveChannel = uiState.isLiveChannel,
                 channelTitle = if (uiState.isLiveChannel) uiState.title else null,
                 onRetry = {
+                    BreadcrumbLogger.log("playback_retry_requested", "attemptId=$activeAttemptId")
+                    exoPlayer.stop()
+                    torrentCoordinator?.stop()
+                    audioDiagnosticsListener.resetForNewStream()
+                    videoDiagnosticsListener.resetForNewStream()
+                    torrentMediaAttached = false
+                    showTorrentWifiOnlyDialog = false
                     viewModel.clearError()
-                    if (isTorrentSource) {
-                        exoPlayer.stop()
-                        torrentSession?.stopAndCleanup()
-                        torrentMediaAttached = false
-                        torrentRetryTick++
-                    } else {
-                        exoPlayer.stop()
-                        if (!uiState.isLiveChannel && requestHeaders.isNotEmpty()) {
-                            exoPlayer.setMediaSource(
-                                ExoPlayerFactory.buildHttpMediaSource(
-                                    context = context,
-                                    streamUrl = uiState.streamUrl,
-                                    requestHeaders = requestHeaders,
-                                ),
-                            )
-                        } else {
-                            exoPlayer.setMediaItem(ExoPlayerFactory.buildMediaItem(uiState.streamUrl))
-                        }
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
-                        exoPlayer.play()
-                    }
+                    torrentRetryTick++
                 },
                 onNextChannel = if (uiState.isLiveChannel) {
                     { performZap(next = true) }
@@ -1038,14 +1295,16 @@ private fun PlayerSessionScreen(
 
 @Composable
 private fun rememberPlayerViewModel(
+    attemptId: Long,
     streamUrl: String,
     title: String,
+    subtitle: String?,
     liveChannelId: Long?,
     progressKey: String?,
     settingsRepository: SettingsRepository,
 ): PlayerViewModel {
     val appContext = LocalContext.current.applicationContext
-    val factory = remember(appContext, settingsRepository) {
+    val factory = remember(appContext, settingsRepository, attemptId) {
         val cineTvApp = appContext as? CineTvApplication
         val database = cineTvApp?.database ?: AppDatabase.getInstance(appContext)
         val repository = cineTvApp?.mediaRepository ?: MediaRepository(
@@ -1065,11 +1324,13 @@ private fun rememberPlayerViewModel(
             liveTvRepository = liveTvRepository,
             initialLiveChannelId = liveChannelId,
             initialProgressKey = progressKey,
+            initialSubtitle = subtitle,
+            initialAttemptId = attemptId,
             persistenceScope = cineTvApp?.applicationScope,
         )
     }
     return viewModel(
-        key = "cinetv_active_player",
+        key = "cinetv_player_$attemptId",
         factory = factory,
     )
 }

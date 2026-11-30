@@ -19,6 +19,9 @@ fun Context.isTelevisionDevice(): Boolean {
     val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     if (isTvMode) return true
 
+    val configUiModeType = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+    if (configUiModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+
     val pm = packageManager
     @Suppress("DEPRECATION")
     return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||

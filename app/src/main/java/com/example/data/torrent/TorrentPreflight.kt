@@ -12,6 +12,7 @@ data class TorrentResourceSnapshot(
     val availableStorageBytes: Long,
     val availableRamBytes: Long,
     val isLowMemory: Boolean,
+    val isWifiOrEthernet: Boolean = true,
 )
 
 sealed interface TorrentPreflightResult {
@@ -30,11 +31,19 @@ object TorrentPreflightChecker {
     fun checkBeforeStart(
         snapshot: TorrentResourceSnapshot,
         userLowMemoryMode: Boolean,
+        wifiOnly: Boolean = false,
     ): TorrentPreflightResult {
         if (!snapshot.isNetworkAvailable) {
             return TorrentPreflightResult.Blocked(
                 errorType = TorrentErrorType.NO_NETWORK,
                 message = TorrentErrorMapper.messageFor(TorrentErrorType.NO_NETWORK),
+            )
+        }
+
+        if (wifiOnly && !snapshot.isWifiOrEthernet) {
+            return TorrentPreflightResult.Blocked(
+                errorType = TorrentErrorType.WIFI_ONLY_BLOCKED,
+                message = TorrentErrorMapper.messageFor(TorrentErrorType.WIFI_ONLY_BLOCKED),
             )
         }
 
@@ -81,6 +90,7 @@ object TorrentPreflightChecker {
     ): TorrentResourceSnapshot {
         val appContext = context.applicationContext
         val hasNetwork = isNetworkConnected(appContext)
+        val wifiOrEthernet = isWifiOrEthernetAvailable(appContext)
         val availableStorage = readAvailableStorageBytes(storageDir)
         val (availableRam, isLowMemory) = readMemoryInfo(appContext)
         return TorrentResourceSnapshot(
@@ -88,7 +98,27 @@ object TorrentPreflightChecker {
             availableStorageBytes = availableStorage,
             availableRamBytes = availableRam,
             isLowMemory = isLowMemory,
+            isWifiOrEthernet = wifiOrEthernet,
         )
+    }
+
+    /**
+     * Política "Solo Wi-Fi": permite Wi-Fi y cable Ethernet (habitual en TV Box) y bloquea
+     * únicamente conexiones de datos móviles/celulares.
+     */
+    fun isWifiOrEthernetAvailable(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> true
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> true
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> false
+                else -> capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }
+        }.getOrDefault(true)
     }
 
     fun readAvailableStorageBytes(directory: File): Long {

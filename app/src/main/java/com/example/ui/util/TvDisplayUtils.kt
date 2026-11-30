@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.data.player.DeviceVideoCapabilitiesProvider
+import com.example.data.player.DeviceVideoCapabilityProfile
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -70,6 +72,7 @@ data class DeviceDisplayDiagnostics(
     val supportedAbis: List<String>,
     val totalRamBytes: Long,
     val isTelevision: Boolean,
+    val videoCapabilities: DeviceVideoCapabilityProfile = DeviceVideoCapabilityProfile(),
 ) {
     val resolutionPxFormatted: String
         get() = "$widthPx × $heightPx px"
@@ -153,6 +156,7 @@ object DeviceDiagnosticsProvider {
             supportedAbis = abis,
             totalRamBytes = totalRamBytes,
             isTelevision = context.isTelevisionDevice(),
+            videoCapabilities = DeviceVideoCapabilitiesProvider.getProfile(),
         )
     }
 

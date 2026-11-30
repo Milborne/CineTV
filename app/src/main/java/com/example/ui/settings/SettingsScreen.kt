@@ -70,6 +70,9 @@ import com.example.data.settings.MediaLanguage
 import com.example.data.settings.PreferredQuality
 import com.example.data.settings.SettingsRepository
 import com.example.data.settings.SubtitleSize
+import com.example.data.settings.TorrentDownloadLimit
+import com.example.data.settings.TorrentMaxCacheSize
+import com.example.data.settings.TorrentUploadLimit
 import com.example.ui.theme.LocalCineTvColors
 import com.example.ui.util.rememberIsTelevisionDevice
 import com.example.ui.util.tvOverscanSafePadding
@@ -83,6 +86,7 @@ enum class SettingsFocusTarget {
     ADDONS,
     IPTV,
     LIVE_TV_HIDDEN_CATEGORIES,
+    CRASH_DIAGNOSTICS,
 }
 
 private enum class ActiveSelectorDialog {
@@ -94,6 +98,10 @@ private enum class ActiveSelectorDialog {
     DEFAULT_IPTV_LIST,
     IPTV_AUTO_UPDATE,
     EPG_URL,
+    TORRENT_MAX_CACHE,
+    TORRENT_DOWNLOAD_LIMIT,
+    TORRENT_UPLOAD_LIMIT,
+    TORRENT_SELF_TEST,
     BUFFER_SIZE,
 }
 
@@ -103,6 +111,7 @@ fun SettingsScreen(
     onOpenAddons: () -> Unit = {},
     onOpenIptv: () -> Unit = {},
     onOpenHiddenCategories: () -> Unit = {},
+    onOpenCrashDiagnostics: () -> Unit = {},
     onPlayTorrent: ((sourceUri: String, title: String) -> Unit)? = null,
     initialFocusTarget: SettingsFocusTarget = SettingsFocusTarget.QUALITY,
     onInitialFocusConsumed: () -> Unit = {},
@@ -133,7 +142,12 @@ fun SettingsScreen(
     val autoUpdateRowFocusRequester = remember { FocusRequester() }
     val hiddenCategoriesRowFocusRequester = remember { FocusRequester() }
     val epgUrlRowFocusRequester = remember { FocusRequester() }
+    val torrentMaxCacheFocusRequester = remember { FocusRequester() }
+    val torrentDownloadLimitFocusRequester = remember { FocusRequester() }
+    val torrentUploadLimitFocusRequester = remember { FocusRequester() }
+    val torrentSelfTestFocusRequester = remember { FocusRequester() }
     val bufferSizeFocusRequester = remember { FocusRequester() }
+    val crashDiagnosticsFocusRequester = remember { FocusRequester() }
 
     var activeDialog by remember { mutableStateOf<ActiveSelectorDialog?>(null) }
     var pendingRestoreFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
@@ -146,6 +160,7 @@ fun SettingsScreen(
             SettingsFocusTarget.ADDONS -> 2 to addonsRowFocusRequester
             SettingsFocusTarget.IPTV -> 3 to iptvRowFocusRequester
             SettingsFocusTarget.LIVE_TV_HIDDEN_CATEGORIES -> 4 to hiddenCategoriesRowFocusRequester
+            SettingsFocusTarget.CRASH_DIAGNOSTICS -> 7 to crashDiagnosticsFocusRequester
         }
         if (targetIndex > 0) {
             listState.scrollToItem(targetIndex)
@@ -301,6 +316,34 @@ fun SettingsScreen(
                         )
                     }
 
+                    item(key = "torrents") {
+                        TorrentSettingsSection(
+                            settings = uiState.settings,
+                            maxCacheFocusRequester = torrentMaxCacheFocusRequester,
+                            downloadLimitFocusRequester = torrentDownloadLimitFocusRequester,
+                            uploadLimitFocusRequester = torrentUploadLimitFocusRequester,
+                            selfTestFocusRequester = torrentSelfTestFocusRequester,
+                            onOpenMaxCacheSelector = {
+                                pendingRestoreFocusRequester = torrentMaxCacheFocusRequester
+                                activeDialog = ActiveSelectorDialog.TORRENT_MAX_CACHE
+                            },
+                            onOpenDownloadLimitSelector = {
+                                pendingRestoreFocusRequester = torrentDownloadLimitFocusRequester
+                                activeDialog = ActiveSelectorDialog.TORRENT_DOWNLOAD_LIMIT
+                            },
+                            onOpenUploadLimitSelector = {
+                                pendingRestoreFocusRequester = torrentUploadLimitFocusRequester
+                                activeDialog = ActiveSelectorDialog.TORRENT_UPLOAD_LIMIT
+                            },
+                            onWifiOnlyChanged = viewModel::setTorrentWifiOnly,
+                            onDeleteOnExitChanged = viewModel::setTorrentDeleteOnExit,
+                            onRunSelfTest = {
+                                pendingRestoreFocusRequester = torrentSelfTestFocusRequester
+                                activeDialog = ActiveSelectorDialog.TORRENT_SELF_TEST
+                            },
+                        )
+                    }
+
                     item(key = "performance") {
                         PerformanceSettingsSection(
                             settings = uiState.settings,
@@ -318,6 +361,8 @@ fun SettingsScreen(
                     item(key = "about") {
                         AboutSettingsSection(
                             appVersion = uiState.appVersion,
+                            crashDiagnosticsFocusRequester = crashDiagnosticsFocusRequester,
+                            onOpenCrashDiagnostics = onOpenCrashDiagnostics,
                         )
                     }
                 }
@@ -467,6 +512,61 @@ fun SettingsScreen(
                 onValidateAndSave = { rawUrl ->
                     viewModel.validateAndSaveEpgUrl(rawUrl)
                 },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.TORRENT_MAX_CACHE -> {
+            val options = remember {
+                TorrentMaxCacheSize.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_torrent_max_cache_title),
+                options = options,
+                selectedValue = uiState.settings.torrentMaxCacheSize,
+                onSelect = { selected ->
+                    viewModel.setTorrentMaxCacheSize(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.TORRENT_DOWNLOAD_LIMIT -> {
+            val options = remember {
+                TorrentDownloadLimit.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_torrent_down_limit_title),
+                options = options,
+                selectedValue = uiState.settings.torrentDownloadLimit,
+                onSelect = { selected ->
+                    viewModel.setTorrentDownloadLimit(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.TORRENT_UPLOAD_LIMIT -> {
+            val options = remember {
+                TorrentUploadLimit.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_torrent_up_limit_title),
+                options = options,
+                selectedValue = uiState.settings.torrentUploadLimit,
+                onSelect = { selected ->
+                    viewModel.setTorrentUploadLimit(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.TORRENT_SELF_TEST -> {
+            TorrentSelfTestDialog(
+                settings = uiState.settings,
                 onDismiss = { activeDialog = null },
             )
         }
