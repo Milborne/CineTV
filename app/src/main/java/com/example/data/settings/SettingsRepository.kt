@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 private const val SETTINGS_DATASTORE_NAME = "cinetv_settings"
 
 private val Context.cineTvSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -25,6 +28,7 @@ private val Context.cineTvSettingsDataStore: DataStore<Preferences> by preferenc
 
 class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     val settingsFlow: Flow<AppSettings> = dataStore.data
         .catch { exception ->
@@ -85,9 +89,94 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setSubtitleTextColor(color: SubtitleTextColor) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SUBTITLE_TEXT_COLOR] = color.storageValue
+        }
+    }
+
+    suspend fun setSubtitleBackground(background: SubtitleBackground) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SUBTITLE_BACKGROUND] = background.storageValue
+        }
+    }
+
+    suspend fun setSubtitleEdge(edge: SubtitleEdge) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SUBTITLE_EDGE] = edge.storageValue
+        }
+    }
+
+    suspend fun setSubtitleVerticalPosition(position: SubtitleVerticalPosition) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SUBTITLE_VERTICAL_POSITION] = position.storageValue
+        }
+    }
+
     suspend fun setAutoEnableSubtitles(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.AUTO_ENABLE_SUBTITLES] = enabled
+        }
+    }
+
+    fun observeSeriesTrackChoices(): Flow<Map<String, SeriesTrackChoice>> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> decodeSeriesTrackChoices(prefs[Keys.SERIES_TRACK_CHOICES]) }
+        .distinctUntilChanged()
+
+    suspend fun getSeriesTrackChoice(seriesId: String): SeriesTrackChoice? {
+        val cleanId = seriesId.trim()
+        if (cleanId.isEmpty()) return null
+        return observeSeriesTrackChoices().first()[cleanId]
+    }
+
+    suspend fun saveSeriesAudioChoice(seriesId: String, audioLanguage: String) {
+        val cleanId = seriesId.trim()
+        val cleanLang = audioLanguage.trim()
+        if (cleanId.isEmpty() || cleanLang.isEmpty()) return
+        updateSeriesTrackChoice(cleanId) { existing ->
+            SeriesTrackChoice(
+                seriesId = cleanId,
+                audioLanguage = cleanLang,
+                subtitleChoice = existing?.subtitleChoice,
+                updatedAtMs = clock(),
+            )
+        }
+    }
+
+    suspend fun saveSeriesSubtitleChoice(seriesId: String, subtitleChoice: String) {
+        val cleanId = seriesId.trim()
+        val cleanSub = subtitleChoice.trim()
+        if (cleanId.isEmpty() || cleanSub.isEmpty()) return
+        updateSeriesTrackChoice(cleanId) { existing ->
+            SeriesTrackChoice(
+                seriesId = cleanId,
+                audioLanguage = existing?.audioLanguage,
+                subtitleChoice = cleanSub,
+                updatedAtMs = clock(),
+            )
+        }
+    }
+
+    private suspend fun updateSeriesTrackChoice(
+        seriesId: String,
+        transform: (SeriesTrackChoice?) -> SeriesTrackChoice,
+    ) {
+        dataStore.edit { prefs ->
+            val current = decodeSeriesTrackChoices(prefs[Keys.SERIES_TRACK_CHOICES]).toMutableMap()
+            current[seriesId] = transform(current[seriesId])
+            val capped = enforceSeriesTrackCap(current, MAX_SERIES_TRACK_ENTRIES)
+            if (capped.isEmpty()) {
+                prefs.remove(Keys.SERIES_TRACK_CHOICES)
+            } else {
+                prefs[Keys.SERIES_TRACK_CHOICES] = encodeSeriesTrackChoices(capped)
+            }
         }
     }
 
@@ -300,6 +389,12 @@ class SettingsRepository(
             subtitleLanguage = MediaLanguage.fromStorage(this[Keys.SUBTITLE_LANGUAGE]),
             audioLanguage = MediaLanguage.fromStorage(this[Keys.AUDIO_LANGUAGE]),
             subtitleSize = SubtitleSize.fromStorage(this[Keys.SUBTITLE_SIZE]),
+            subtitleTextColor = SubtitleTextColor.fromStorage(this[Keys.SUBTITLE_TEXT_COLOR]),
+            subtitleBackground = SubtitleBackground.fromStorage(this[Keys.SUBTITLE_BACKGROUND]),
+            subtitleEdge = SubtitleEdge.fromStorage(this[Keys.SUBTITLE_EDGE]),
+            subtitleVerticalPosition = SubtitleVerticalPosition.fromStorage(
+                this[Keys.SUBTITLE_VERTICAL_POSITION],
+            ),
             autoEnableSubtitles = this[Keys.AUTO_ENABLE_SUBTITLES] ?: false,
             bufferSize = BufferSize.fromStorage(this[Keys.BUFFER_SIZE]),
             lowMemoryMode = this[Keys.LOW_MEMORY_MODE] ?: false,
@@ -329,7 +424,12 @@ class SettingsRepository(
         val SUBTITLE_LANGUAGE = stringPreferencesKey("subtitle_language")
         val AUDIO_LANGUAGE = stringPreferencesKey("audio_language")
         val SUBTITLE_SIZE = stringPreferencesKey("subtitle_size")
+        val SUBTITLE_TEXT_COLOR = stringPreferencesKey("subtitle_text_color")
+        val SUBTITLE_BACKGROUND = stringPreferencesKey("subtitle_background")
+        val SUBTITLE_EDGE = stringPreferencesKey("subtitle_edge")
+        val SUBTITLE_VERTICAL_POSITION = stringPreferencesKey("subtitle_vertical_position")
         val AUTO_ENABLE_SUBTITLES = booleanPreferencesKey("auto_enable_subtitles")
+        val SERIES_TRACK_CHOICES = stringPreferencesKey("series_track_choices")
         val BUFFER_SIZE = stringPreferencesKey("buffer_size")
         val LOW_MEMORY_MODE = booleanPreferencesKey("low_memory_mode")
         val DEFAULT_IPTV_LIST_ID = longPreferencesKey("default_iptv_list_id")
@@ -352,7 +452,62 @@ class SettingsRepository(
     }
 
     companion object {
+        const val MAX_SERIES_TRACK_ENTRIES: Int = 200
+
         fun create(context: Context): SettingsRepository =
             SettingsRepository(context.applicationContext.cineTvSettingsDataStore)
+
+        internal fun decodeSeriesTrackChoices(rawJson: String?): Map<String, SeriesTrackChoice> {
+            val trimmed = rawJson?.trim().orEmpty()
+            if (trimmed.isEmpty()) return emptyMap()
+            return runCatching {
+                val array = JSONArray(trimmed)
+                val map = LinkedHashMap<String, SeriesTrackChoice>(array.length())
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    if (id.isEmpty()) continue
+                    val audio = obj.optString("a").trim().takeIf { it.isNotEmpty() }
+                    val sub = obj.optString("s").trim().takeIf { it.isNotEmpty() }
+                    val updated = obj.optLong("t", 0L)
+                    if (audio == null && sub == null) continue
+                    map[id] = SeriesTrackChoice(
+                        seriesId = id,
+                        audioLanguage = audio,
+                        subtitleChoice = sub,
+                        updatedAtMs = updated,
+                    )
+                }
+                map
+            }.getOrDefault(emptyMap())
+        }
+
+        internal fun encodeSeriesTrackChoices(entries: Map<String, SeriesTrackChoice>): String {
+            val array = JSONArray()
+            for (choice in entries.values) {
+                val obj = JSONObject()
+                obj.put("id", choice.seriesId)
+                choice.audioLanguage?.let { obj.put("a", it) }
+                choice.subtitleChoice?.let { obj.put("s", it) }
+                obj.put("t", choice.updatedAtMs)
+                array.put(obj)
+            }
+            return array.toString()
+        }
+
+        internal fun enforceSeriesTrackCap(
+            entries: Map<String, SeriesTrackChoice>,
+            maxEntries: Int = MAX_SERIES_TRACK_ENTRIES,
+        ): Map<String, SeriesTrackChoice> {
+            if (entries.size <= maxEntries) return entries
+            val sortedNewestFirst = entries.values
+                .sortedWith(compareByDescending<SeriesTrackChoice> { it.updatedAtMs }.thenBy { it.seriesId })
+                .take(maxEntries.coerceAtLeast(1))
+            val result = LinkedHashMap<String, SeriesTrackChoice>(sortedNewestFirst.size)
+            for (item in sortedNewestFirst) {
+                result[item.seriesId] = item
+            }
+            return result
+        }
     }
 }

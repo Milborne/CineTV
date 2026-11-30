@@ -128,6 +128,8 @@ fun CineTvApp(
     var activeStreamSubtitle by rememberSaveable { mutableStateOf<String?>(null) }
     var activeStreamRequestHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var activeProgressKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeContentMediaType by rememberSaveable { mutableStateOf<CatalogMediaType?>(null) }
+    var activeStremioContentId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeTorrentFileIdx by rememberSaveable { mutableStateOf<Int?>(null) }
     var activeLiveChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
     var lastPlayedLiveChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -197,6 +199,8 @@ fun CineTvApp(
                 activeStreamSubtitle = null
                 activeStreamRequestHeaders = emptyMap()
                 activeProgressKey = null
+                activeContentMediaType = null
+                activeStremioContentId = null
                 activeTorrentFileIdx = null
                 activeLiveChannelId = null
                 openedPlayerFromSourcePicker = false
@@ -213,6 +217,8 @@ fun CineTvApp(
                 liveChannelId = activeLiveChannelId,
                 requestHeaders = activeStreamRequestHeaders,
                 progressKey = activeProgressKey,
+                contentMediaType = activeContentMediaType,
+                stremioContentId = activeStremioContentId,
                 torrentFileIdx = activeTorrentFileIdx,
                 onLiveChannelChanged = { channelId ->
                     lastPlayedLiveChannelId = channelId
@@ -254,6 +260,8 @@ fun CineTvApp(
                         activeStreamSubtitle = formatSeriesSubtitle(currentStreamTarget)
                         activeStreamRequestHeaders = direct.headers
                         activeProgressKey = currentStreamTarget.progressKey()
+                        activeContentMediaType = currentStreamTarget.mediaType
+                        activeStremioContentId = currentStreamTarget.stremioStreamId()
                         activeTorrentFileIdx = null
                         activeLiveChannelId = null
                         lastPlayedSourceId = source.id
@@ -275,6 +283,8 @@ fun CineTvApp(
                         activeStreamSubtitle = formatSeriesSubtitle(currentStreamTarget)
                         activeStreamRequestHeaders = emptyMap()
                         activeProgressKey = currentStreamTarget.progressKey()
+                        activeContentMediaType = currentStreamTarget.mediaType
+                        activeStremioContentId = currentStreamTarget.stremioStreamId()
                         activeTorrentFileIdx = torrent.fileIdx
                         activeLiveChannelId = null
                         lastPlayedSourceId = source.id
@@ -397,6 +407,8 @@ fun CineTvApp(
                         activeStreamSubtitle = null
                         activeStreamRequestHeaders = emptyMap()
                         activeProgressKey = null
+                        activeContentMediaType = null
+                        activeStremioContentId = null
                         activeTorrentFileIdx = null
                         activeLiveChannelId = null
                         openedPlayerFromSourcePicker = false
@@ -420,6 +432,8 @@ fun CineTvApp(
                         activeStreamSubtitle = null
                         activeStreamRequestHeaders = emptyMap()
                         activeProgressKey = null
+                        activeContentMediaType = null
+                        activeStremioContentId = null
                         activeLiveChannelId = channel.id
                         lastPlayedLiveChannelId = channel.id
                         openedPlayerFromSourcePicker = false

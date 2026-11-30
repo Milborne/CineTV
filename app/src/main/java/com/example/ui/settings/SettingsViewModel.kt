@@ -20,7 +20,11 @@ import com.example.data.settings.LiveTvSettingsPolicy
 import com.example.data.settings.MediaLanguage
 import com.example.data.settings.PreferredQuality
 import com.example.data.settings.SettingsRepository
+import com.example.data.settings.SubtitleBackground
+import com.example.data.settings.SubtitleEdge
 import com.example.data.settings.SubtitleSize
+import com.example.data.settings.SubtitleTextColor
+import com.example.data.settings.SubtitleVerticalPosition
 import com.example.data.settings.TorrentDownloadLimit
 import com.example.data.settings.TorrentMaxCacheSize
 import com.example.data.settings.TorrentUploadLimit
@@ -139,6 +143,30 @@ class SettingsViewModel(
     fun setSubtitleSize(size: SubtitleSize) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepository.setSubtitleSize(size)
+        }
+    }
+
+    fun setSubtitleTextColor(color: SubtitleTextColor) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setSubtitleTextColor(color)
+        }
+    }
+
+    fun setSubtitleBackground(background: SubtitleBackground) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setSubtitleBackground(background)
+        }
+    }
+
+    fun setSubtitleEdge(edge: SubtitleEdge) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setSubtitleEdge(edge)
+        }
+    }
+
+    fun setSubtitleVerticalPosition(position: SubtitleVerticalPosition) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setSubtitleVerticalPosition(position)
         }
     }
 

@@ -61,19 +61,30 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.example.CineTvApplication
 import com.example.R
+import com.example.data.catalog.CatalogMediaType
 import com.example.data.diagnostics.BreadcrumbLogger
 import com.example.data.local.AppDatabase
 import com.example.data.player.DeviceVideoCapabilitiesProvider
 import com.example.data.repository.LiveTvRepository
 import com.example.data.repository.MediaRepository
 import com.example.data.settings.AppSettings
+import com.example.data.settings.SeriesTrackChoice
 import com.example.data.settings.SettingsRepository
+import com.example.data.streams.AddonManifestCache
+import com.example.data.subtitles.SideloadedSubtitle
+import com.example.data.subtitles.StremioSubtitleItem
+import com.example.data.subtitles.SubtitleAddonSearchState
+import com.example.data.subtitles.SubtitleFileDownloader
+import com.example.data.subtitles.SubtitlesRepository
 import com.example.data.torrent.TorrentEngine
 import com.example.data.torrent.TorrentEngineState
 import com.example.data.torrent.TorrentEngineStatus
@@ -88,6 +99,7 @@ import com.example.ui.util.rememberIsTelevisionDevice
 import com.example.ui.util.tvOverscanSafePadding
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val CONTROLS_AUTO_HIDE_MS = 4_000L
 private const val PLAYBACK_POLL_INTERVAL_MS = 500L
@@ -107,6 +119,8 @@ fun PlayerScreen(
     liveChannelId: Long? = null,
     requestHeaders: Map<String, String> = emptyMap(),
     progressKey: String? = null,
+    contentMediaType: CatalogMediaType? = null,
+    stremioContentId: String? = null,
     torrentFileIdx: Int? = null,
     torrentEngineOverride: TorrentEngine? = null,
     onLiveChannelChanged: (Long) -> Unit = {},
@@ -121,20 +135,31 @@ fun PlayerScreen(
     val settingsRepository = remember(context.applicationContext) {
         resolveSettingsRepository(context.applicationContext)
     }
-
-    // Carga la instantánea de ajustes desde DataStore una sola vez por sesión de reproducción
-    // para que el LoadControl y las preferencias iniciales de pistas se apliquen al ExoPlayer.
-    val initialSettings by produceState<AppSettings?>(
-        initialValue = null,
-        key1 = sessionId,
-    ) {
-        value = runCatching {
-            settingsRepository.getCurrentSettings()
-        }.getOrDefault(AppSettings())
+    val seriesId = remember(contentMediaType, stremioContentId, progressKey) {
+        SeriesIdResolver.resolveSeriesId(
+            contentMediaType = contentMediaType,
+            stremioContentId = stremioContentId,
+            progressKey = progressKey,
+        )
     }
 
-    val resolvedSettings = initialSettings
-    if (resolvedSettings == null) {
+    // Carga la instantánea inicial de ajustes y la memoria de pistas de la serie una sola vez por sesión.
+    val initialSessionConfig by produceState<Pair<AppSettings, SeriesTrackChoice?>?>(
+        initialValue = null,
+        key1 = sessionId,
+        key2 = seriesId,
+    ) {
+        val loadedSettings = runCatching {
+            settingsRepository.getCurrentSettings()
+        }.getOrDefault(AppSettings())
+        val loadedSeriesChoice = seriesId?.let { id ->
+            runCatching { settingsRepository.getSeriesTrackChoice(id) }.getOrNull()
+        }
+        value = loadedSettings to loadedSeriesChoice
+    }
+
+    val resolvedConfig = initialSessionConfig
+    if (resolvedConfig == null) {
         BackHandler { onExit() }
         Box(
             modifier = modifier
@@ -156,9 +181,13 @@ fun PlayerScreen(
         initialLiveChannelId = liveChannelId,
         requestHeaders = requestHeaders,
         initialProgressKey = progressKey,
+        contentMediaType = contentMediaType,
+        stremioContentId = stremioContentId,
+        seriesId = seriesId,
         torrentFileIdx = torrentFileIdx,
         torrentEngineOverride = torrentEngineOverride,
-        initialSettings = resolvedSettings,
+        initialSettings = resolvedConfig.first,
+        initialSeriesChoice = resolvedConfig.second,
         settingsRepository = settingsRepository,
         onLiveChannelChanged = onLiveChannelChanged,
         onChooseAnotherSource = onChooseAnotherSource,
@@ -177,9 +206,13 @@ private fun PlayerSessionScreen(
     initialLiveChannelId: Long?,
     requestHeaders: Map<String, String>,
     initialProgressKey: String?,
+    contentMediaType: CatalogMediaType?,
+    stremioContentId: String?,
+    seriesId: String?,
     torrentFileIdx: Int?,
     torrentEngineOverride: TorrentEngine?,
     initialSettings: AppSettings,
+    initialSeriesChoice: SeriesTrackChoice?,
     settingsRepository: SettingsRepository,
     onLiveChannelChanged: (Long) -> Unit,
     onChooseAnotherSource: (() -> Unit)?,
@@ -234,11 +267,23 @@ private fun PlayerSessionScreen(
         )
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val currentSettings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = initialSettings,
+    )
     val genericErrorText = stringResource(R.string.player_error_generic)
     val liveGenericErrorText = stringResource(R.string.player_live_error_generic)
+    val subtitleDownloadErrorText = stringResource(R.string.player_subtitles_download_error)
+
+    val subtitlesRepository = remember(context.applicationContext) {
+        resolveSubtitlesRepository(context.applicationContext)
+    }
+    val subtitleFileDownloader = remember(context.applicationContext) {
+        resolveSubtitleFileDownloader(context.applicationContext)
+    }
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val audioSubtitlesFocusRequester = remember { FocusRequester() }
 
     var controlsVisible by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
     var interactionTick by remember(sessionId) { mutableIntStateOf(0) }
@@ -249,6 +294,24 @@ private fun PlayerSessionScreen(
     var zapOverlayVisible by remember(sessionId) { mutableStateOf(initialLiveChannelId != null) }
     var zapOverlayTick by remember(sessionId) { mutableIntStateOf(if (initialLiveChannelId != null) 1 else 0) }
     var lastLoadedStreamUrl by remember(sessionId, torrentRetryTick) { mutableStateOf(initialStreamUrl) }
+
+    // Estado del panel Audio y subtítulos
+    var tracksSnapshot by remember(sessionId, torrentRetryTick) { mutableStateOf(PlayerTracksSnapshot()) }
+    var isTrackPanelOpen by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var activeTrackPanelTab by remember(sessionId, torrentRetryTick) { mutableStateOf(TrackPanelTab.AUDIO) }
+    var restoreFocusToAudioSubtitles by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var hasAppliedInitialTrackDefaults by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var activeSideloadedSubtitle by remember(sessionId, torrentRetryTick) {
+        mutableStateOf<SideloadedSubtitle?>(null)
+    }
+    var activeExternalAddonItemId by remember(sessionId, torrentRetryTick) { mutableStateOf<String?>(null) }
+    var pendingSelectExternalSubtitleId by remember(sessionId, torrentRetryTick) { mutableStateOf<String?>(null) }
+    var addonSearchExpanded by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var addonSearchState by remember(sessionId, torrentRetryTick) {
+        mutableStateOf<SubtitleAddonSearchState>(SubtitleAddonSearchState.Idle)
+    }
+    var downloadingSubtitleId by remember(sessionId, torrentRetryTick) { mutableStateOf<String?>(null) }
+    var subtitleDownloadError by remember(sessionId, torrentRetryTick) { mutableStateOf<String?>(null) }
 
     val torrentStartConfig = remember(initialSettings) {
         TorrentStartConfig.fromSettings(initialSettings)
@@ -272,17 +335,20 @@ private fun PlayerSessionScreen(
         ExoPlayerFactory.createLowMemoryPlayer(
             context = context,
             settings = initialSettings,
+            seriesChoice = initialSeriesChoice,
             videoDiagnosticsListener = videoDiagnosticsListener,
             excludedVideoDecoderNames = excludedVideoDecoders,
         ).apply {
             if (!isTorrentSource) {
                 val activeUrl = if (decoderFallbackTick > 0) lastLoadedStreamUrl else initialStreamUrl
-                if (initialLiveChannelId == null && requestHeaders.isNotEmpty()) {
+                val sideload = activeSideloadedSubtitle
+                if (initialLiveChannelId == null && (requestHeaders.isNotEmpty() || sideload != null)) {
                     setMediaSource(
                         ExoPlayerFactory.buildHttpMediaSource(
                             context = context,
                             streamUrl = activeUrl,
                             requestHeaders = requestHeaders,
+                            sideloadedSubtitle = sideload,
                         ),
                     )
                 } else {
@@ -374,8 +440,10 @@ private fun PlayerSessionScreen(
                     val selectedExt = torrentState.selectedFileName
                         ?.substringAfterLast('.', "")
                         ?.takeIf { it.isNotBlank() }
-                    val mediaSource = ExoPlayerFactory.buildTorrentMediaSource(
+                    val mediaSource = ExoPlayerFactory.buildTorrentMediaSourceWithSubtitle(
+                        context = context,
                         pieceAccess = pieceAccess,
+                        sideloadedSubtitle = activeSideloadedSubtitle,
                         onWaitingForPiecesChanged = { waiting ->
                             torrentCoordinator?.onPlaybackBufferingChanged(waiting)
                         },
@@ -437,6 +505,14 @@ private fun PlayerSessionScreen(
             if (uiState.streamUrl != lastLoadedStreamUrl) {
                 resizeFeedbackMode = null
                 lastLoadedStreamUrl = uiState.streamUrl
+                tracksSnapshot = PlayerTracksSnapshot()
+                hasAppliedInitialTrackDefaults = false
+                activeSideloadedSubtitle = null
+                activeExternalAddonItemId = null
+                pendingSelectExternalSubtitleId = null
+                addonSearchExpanded = false
+                addonSearchState = SubtitleAddonSearchState.Idle
+                subtitleDownloadError = null
                 audioDiagnosticsListener.resetForNewStream()
                 videoDiagnosticsListener.resetForNewStream()
                 exoPlayer.stop()
@@ -447,6 +523,14 @@ private fun PlayerSessionScreen(
         } else if (!uiState.isLiveChannel && !isTorrentSource && uiState.streamUrl != lastLoadedStreamUrl) {
             resizeFeedbackMode = null
             lastLoadedStreamUrl = uiState.streamUrl
+            tracksSnapshot = PlayerTracksSnapshot()
+            hasAppliedInitialTrackDefaults = false
+            activeSideloadedSubtitle = null
+            activeExternalAddonItemId = null
+            pendingSelectExternalSubtitleId = null
+            addonSearchExpanded = false
+            addonSearchState = SubtitleAddonSearchState.Idle
+            subtitleDownloadError = null
             audioDiagnosticsListener.resetForNewStream()
             videoDiagnosticsListener.resetForNewStream()
             exoPlayer.stop()
@@ -522,6 +606,180 @@ private fun PlayerSessionScreen(
         triggerControlsVisible()
     }
 
+    fun openTrackPanel(preferredTab: TrackPanelTab? = null) {
+        val showAudioTab = !viewModel.uiState.value.isLiveChannel || tracksSnapshot.audioTracks.size > 1
+        val targetTab = when {
+            preferredTab == TrackPanelTab.AUDIO && !showAudioTab -> TrackPanelTab.SUBTITLES
+            preferredTab != null -> preferredTab
+            showAudioTab -> TrackPanelTab.AUDIO
+            else -> TrackPanelTab.SUBTITLES
+        }
+        activeTrackPanelTab = targetTab
+        controlsVisible = true
+        isTrackPanelOpen = true
+        interactionTick++
+    }
+
+    fun closeTrackPanel() {
+        isTrackPanelOpen = false
+        controlsVisible = true
+        restoreFocusToAudioSubtitles = true
+        interactionTick++
+    }
+
+    fun selectAudioTrack(track: PlayerAudioTrack) {
+        if (!track.isSupported) return
+        val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex) ?: return
+        if (group.type != C.TRACK_TYPE_AUDIO || track.trackIndex !in 0 until group.length) return
+        if (!group.isTrackSupported(track.trackIndex)) return
+
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
+            .build()
+
+        val lang = track.normalizedLanguage
+        if (!seriesId.isNullOrBlank() && !lang.isNullOrBlank()) {
+            coroutineScope.launch {
+                runCatching { settingsRepository.saveSeriesAudioChoice(seriesId, lang) }
+            }
+        }
+    }
+
+    fun disableSubtitles() {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+        activeExternalAddonItemId = null
+        pendingSelectExternalSubtitleId = null
+        tracksSnapshot = PlayerTrackInspector.inspect(
+            tracks = exoPlayer.currentTracks,
+            isTextDisabled = true,
+        )
+        if (!seriesId.isNullOrBlank()) {
+            coroutineScope.launch {
+                runCatching {
+                    settingsRepository.saveSeriesSubtitleChoice(
+                        seriesId = seriesId,
+                        subtitleChoice = SeriesTrackChoice.SUBTITLE_OFF_VALUE,
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectEmbeddedSubtitle(track: PlayerSubtitleTrack) {
+        if (!track.isSupported) return
+        val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex) ?: return
+        if (group.type != C.TRACK_TYPE_TEXT || track.trackIndex !in 0 until group.length) return
+        if (!group.isTrackSupported(track.trackIndex)) return
+
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
+            .build()
+
+        if (!track.isExternal) {
+            activeExternalAddonItemId = null
+        }
+
+        val lang = track.normalizedLanguage
+        if (!seriesId.isNullOrBlank() && !lang.isNullOrBlank()) {
+            coroutineScope.launch {
+                runCatching { settingsRepository.saveSeriesSubtitleChoice(seriesId, lang) }
+            }
+        }
+    }
+
+    fun runAddonSubtitleSearch(forceRefresh: Boolean) {
+        if (viewModel.uiState.value.isLiveChannel) return
+        val resolvedType = contentMediaType
+        val resolvedId = stremioContentId?.trim().orEmpty()
+        if (resolvedType == null || resolvedId.isEmpty()) {
+            addonSearchState = SubtitleAddonSearchState.UnavailableForStream
+            return
+        }
+        addonSearchState = SubtitleAddonSearchState.Loading
+        subtitleDownloadError = null
+        coroutineScope.launch {
+            val result = runCatching {
+                subtitlesRepository.searchSubtitles(
+                    mediaType = resolvedType,
+                    stremioId = resolvedId,
+                    preferredLanguageIso = currentSettings.subtitleLanguage.isoCode,
+                    forceRefresh = forceRefresh,
+                )
+            }.getOrDefault(SubtitleAddonSearchState.Error)
+            addonSearchState = result
+        }
+    }
+
+    fun selectAddonSubtitle(item: StremioSubtitleItem) {
+        if (downloadingSubtitleId != null || viewModel.uiState.value.isLiveChannel) return
+        downloadingSubtitleId = item.id
+        subtitleDownloadError = null
+        coroutineScope.launch {
+            val downloadResult = runCatching {
+                subtitleFileDownloader.downloadAndPrepare(item)
+            }
+            downloadingSubtitleId = null
+            val sideloaded = downloadResult.getOrNull()
+            if (sideloaded == null) {
+                subtitleDownloadError = subtitleDownloadErrorText
+                return@launch
+            }
+
+            // Re-preparar únicamente el MediaSource preservando posición y SIN tocar TorrentEngine ni la sesión torrent.
+            val resumePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady
+            val newSource = if (isTorrentSource) {
+                val pieceAccess = torrentState.playableSource
+                if (pieceAccess == null) {
+                    subtitleDownloadError = subtitleDownloadErrorText
+                    return@launch
+                }
+                ExoPlayerFactory.buildTorrentMediaSourceWithSubtitle(
+                    context = context,
+                    pieceAccess = pieceAccess,
+                    sideloadedSubtitle = sideloaded,
+                    onWaitingForPiecesChanged = { waiting ->
+                        torrentCoordinator?.onPlaybackBufferingChanged(waiting)
+                    },
+                )
+            } else {
+                ExoPlayerFactory.buildHttpMediaSource(
+                    context = context,
+                    streamUrl = lastLoadedStreamUrl,
+                    requestHeaders = requestHeaders,
+                    sideloadedSubtitle = sideloaded,
+                )
+            }
+
+            activeSideloadedSubtitle = sideloaded
+            activeExternalAddonItemId = item.id
+            pendingSelectExternalSubtitleId = sideloaded.id
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+            exoPlayer.setMediaSource(newSource)
+            if (resumePosMs > 0L) {
+                exoPlayer.seekTo(resumePosMs)
+            }
+            exoPlayer.playWhenReady = wasPlaying
+            exoPlayer.prepare()
+
+            val lang = item.normalizedLanguage
+            if (!seriesId.isNullOrBlank() && !lang.isNullOrBlank()) {
+                runCatching { settingsRepository.saveSeriesSubtitleChoice(seriesId, lang) }
+            }
+        }
+    }
+
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
@@ -547,7 +805,51 @@ private fun PlayerSessionScreen(
     // Listener del motor ExoPlayer (desacoplado de torrentCoordinator para permitir cambio de decodificador)
     DisposableEffect(exoPlayer) {
         var loggedFirstTorrentFrame = false
+
+        fun updateTracksFromPlayer(tracks: Tracks) {
+            runCatching {
+                val isTextDisabled = exoPlayer.trackSelectionParameters
+                    .disabledTrackTypes
+                    .contains(C.TRACK_TYPE_TEXT)
+                val snapshot = PlayerTrackInspector.inspect(
+                    tracks = tracks,
+                    isTextDisabled = isTextDisabled,
+                )
+                tracksSnapshot = snapshot
+
+                val pendingExtId = pendingSelectExternalSubtitleId
+                if (pendingExtId != null && snapshot.hasLoadedTracks) {
+                    val expectedFormatId = "${PlayerTrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}$pendingExtId"
+                    val matchingTrack = findExternalSubtitleInTracks(tracks, expectedFormatId)
+                    if (matchingTrack != null) {
+                        pendingSelectExternalSubtitleId = null
+                        val (group, trackIdx) = matchingTrack
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                            .build()
+                        return
+                    }
+                }
+
+                if (!hasAppliedInitialTrackDefaults && snapshot.hasLoadedTracks) {
+                    hasAppliedInitialTrackDefaults = true
+                    val action = PlaybackTrackDefaultsPlanner.planInitialTrackAction(
+                        snapshot = snapshot,
+                        settings = currentSettings,
+                        seriesChoice = initialSeriesChoice,
+                    )
+                    applyInitialTrackAction(exoPlayer, tracks, action)
+                }
+            }
+        }
+
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                updateTracksFromPlayer(tracks)
+            }
+
             override fun onRenderedFirstFrame() {
                 isTryingFallbackDecoder = false
                 if (isTorrentSource && !loggedFirstTorrentFrame) {
@@ -660,11 +962,13 @@ private fun PlayerSessionScreen(
                 }
                 viewModel.onPlayerError(errorInfo)
                 controlsVisible = false
+                isTrackPanelOpen = false
             }
         }
         exoPlayer.addListener(listener)
         exoPlayer.addAnalyticsListener(audioDiagnosticsListener)
         exoPlayer.addAnalyticsListener(videoDiagnosticsListener)
+        updateTracksFromPlayer(exoPlayer.currentTracks)
         onDispose {
             persistCurrentProgress(force = true)
             exoPlayer.removeAnalyticsListener(videoDiagnosticsListener)
@@ -782,8 +1086,14 @@ private fun PlayerSessionScreen(
             uiState.errorMessage != null ||
             showTorrentWifiOnlyDialog ||
             isTorrentPrePlaybackOverlay
-    LaunchedEffect(controlsVisible, interactionTick, uiState.isPlaying, isBlockingOverlay) {
-        if (controlsVisible && uiState.isPlaying && !isBlockingOverlay) {
+    LaunchedEffect(
+        controlsVisible,
+        interactionTick,
+        uiState.isPlaying,
+        isBlockingOverlay,
+        isTrackPanelOpen,
+    ) {
+        if (controlsVisible && uiState.isPlaying && !isBlockingOverlay && !isTrackPanelOpen) {
             delay(CONTROLS_AUTO_HIDE_MS)
             controlsVisible = false
         }
@@ -798,9 +1108,17 @@ private fun PlayerSessionScreen(
     }
 
     // Devolver foco D-Pad al contenedor principal cuando el HUD y los modales están ocultos
-    LaunchedEffect(controlsVisible, isBlockingOverlay) {
-        if (!controlsVisible && !isBlockingOverlay) {
+    LaunchedEffect(controlsVisible, isBlockingOverlay, isTrackPanelOpen) {
+        if (!controlsVisible && !isBlockingOverlay && !isTrackPanelOpen) {
             rootFocusRequester.requestFocus()
+        }
+    }
+
+    // Al cerrar el panel de Audio y subtítulos, devolver foco D-Pad al botón correspondiente
+    LaunchedEffect(isTrackPanelOpen, controlsVisible, restoreFocusToAudioSubtitles) {
+        if (!isTrackPanelOpen && controlsVisible && restoreFocusToAudioSubtitles) {
+            restoreFocusToAudioSubtitles = false
+            runCatching { audioSubtitlesFocusRequester.requestFocus() }
         }
     }
 
@@ -836,6 +1154,34 @@ private fun PlayerSessionScreen(
                     return@onPreviewKeyEvent false
                 }
                 val keyCode = keyEvent.nativeKeyEvent.keyCode
+
+                // Teclas dedicadas del mando de TV para subtítulos y pista de audio
+                if (!isBlockingOverlay) {
+                    when (keyCode) {
+                        AndroidKeyEvent.KEYCODE_CAPTIONS -> {
+                            if (isTrackPanelOpen && activeTrackPanelTab == TrackPanelTab.SUBTITLES) {
+                                closeTrackPanel()
+                            } else {
+                                openTrackPanel(TrackPanelTab.SUBTITLES)
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+
+                        AndroidKeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> {
+                            if (isTrackPanelOpen && activeTrackPanelTab == TrackPanelTab.AUDIO) {
+                                closeTrackPanel()
+                            } else {
+                                openTrackPanel(TrackPanelTab.AUDIO)
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                }
+
+                // Mientras el panel de Audio y subtítulos esté abierto, dejar que el panel maneje D-Pad y Atrás
+                if (isTrackPanelOpen) {
+                    return@onPreviewKeyEvent false
+                }
 
                 // En TV en vivo, permitir zapping incluso cuando se muestra un error de transmisión
                 if (uiState.isLiveChannel) {
@@ -965,9 +1311,9 @@ private fun PlayerSessionScreen(
                     else -> false
                 }
             }
-            .pointerInput(isBlockingOverlay) {
+            .pointerInput(isBlockingOverlay, isTrackPanelOpen) {
                 detectTapGestures {
-                    if (!isBlockingOverlay) {
+                    if (!isBlockingOverlay && !isTrackPanelOpen) {
                         if (controlsVisible) {
                             controlsVisible = false
                         } else {
@@ -990,7 +1336,7 @@ private fun PlayerSessionScreen(
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    ExoPlayerFactory.applySubtitleStyle(subtitleView, initialSettings.subtitleSize)
+                    ExoPlayerFactory.applySubtitleStyle(subtitleView, currentSettings)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1006,7 +1352,7 @@ private fun PlayerSessionScreen(
                 }
                 ExoPlayerFactory.applySubtitleStyle(
                     playerView.subtitleView,
-                    initialSettings.subtitleSize,
+                    currentSettings,
                 )
             },
             modifier = Modifier
@@ -1173,6 +1519,9 @@ private fun PlayerSessionScreen(
             },
             onBackClick = { saveAndExit() },
             onUserInteraction = { interactionTick++ },
+            audioSubtitlesFocusRequester = audioSubtitlesFocusRequester,
+            onOpenAudioSubtitles = { openTrackPanel() },
+            autoFocusPlayPause = !isTrackPanelOpen && !restoreFocusToAudioSubtitles,
             onPreviousChannel = if (uiState.isLiveChannel) {
                 { performZap(next = false) }
             } else {
@@ -1193,6 +1542,58 @@ private fun PlayerSessionScreen(
                 null
             },
         )
+
+        // Panel lateral (TV/pantalla ancha) o hoja inferior (teléfono estrecho) de Audio y subtítulos
+        if (isTrackPanelOpen && !isBlockingOverlay) {
+            PlayerAudioSubtitlesPanel(
+                tracksSnapshot = tracksSnapshot,
+                activeTab = activeTrackPanelTab,
+                isLiveChannel = uiState.isLiveChannel,
+                settings = currentSettings,
+                addonSearchExpanded = addonSearchExpanded,
+                addonSearchState = addonSearchState,
+                downloadingSubtitleId = downloadingSubtitleId,
+                activeExternalSubtitleId = activeExternalAddonItemId,
+                subtitleDownloadError = subtitleDownloadError,
+                onSelectTab = { activeTrackPanelTab = it },
+                onSelectAudioTrack = { selectAudioTrack(it) },
+                onDisableSubtitles = { disableSubtitles() },
+                onSelectSubtitleTrack = { selectEmbeddedSubtitle(it) },
+                onToggleAddonSearch = {
+                    val nextExpanded = !addonSearchExpanded
+                    addonSearchExpanded = nextExpanded
+                    if (nextExpanded &&
+                        (addonSearchState is SubtitleAddonSearchState.Idle ||
+                            addonSearchState is SubtitleAddonSearchState.Error)
+                    ) {
+                        runAddonSubtitleSearch(forceRefresh = false)
+                    }
+                },
+                onRetryAddonSearch = {
+                    addonSearchExpanded = true
+                    runAddonSubtitleSearch(forceRefresh = true)
+                },
+                onSelectAddonSubtitle = { selectAddonSubtitle(it) },
+                onUpdateSubtitleSize = { size ->
+                    coroutineScope.launch { runCatching { settingsRepository.setSubtitleSize(size) } }
+                },
+                onUpdateSubtitleTextColor = { color ->
+                    coroutineScope.launch { runCatching { settingsRepository.setSubtitleTextColor(color) } }
+                },
+                onUpdateSubtitleBackground = { bg ->
+                    coroutineScope.launch { runCatching { settingsRepository.setSubtitleBackground(bg) } }
+                },
+                onUpdateSubtitleEdge = { edge ->
+                    coroutineScope.launch { runCatching { settingsRepository.setSubtitleEdge(edge) } }
+                },
+                onUpdateSubtitleVerticalPosition = { pos ->
+                    coroutineScope.launch {
+                        runCatching { settingsRepository.setSubtitleVerticalPosition(pos) }
+                    }
+                },
+                onDismiss = { closeTrackPanel() },
+            )
+        }
 
         // Overlays de estado del motor de torrents (antes de iniciar video)
         if (isTorrentPrePlaybackOverlay) {
@@ -1372,3 +1773,111 @@ private fun resolveSettingsRepository(appContext: Context): SettingsRepository {
     val cineTvApp = appContext as? CineTvApplication
     return cineTvApp?.settingsRepository ?: SettingsRepository.create(appContext)
 }
+
+private fun resolveSubtitlesRepository(appContext: Context): SubtitlesRepository {
+    val cineTvApp = appContext as? CineTvApplication
+    if (cineTvApp != null) return cineTvApp.subtitlesRepository
+    val database = AppDatabase.getInstance(appContext)
+    return SubtitlesRepository(
+        addonDao = database.addonDao(),
+        manifestCache = AddonManifestCache(cacheRootDir = appContext.cacheDir),
+    )
+}
+
+private fun resolveSubtitleFileDownloader(appContext: Context): SubtitleFileDownloader {
+    val cineTvApp = appContext as? CineTvApplication
+    return cineTvApp?.subtitleFileDownloader ?: SubtitleFileDownloader.create(appContext)
+}
+
+@OptIn(UnstableApi::class)
+private fun findExternalSubtitleInTracks(
+    tracks: Tracks,
+    expectedFormatId: String,
+): Pair<Tracks.Group, Int>? {
+    var fallbackExternal: Pair<Tracks.Group, Int>? = null
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_TEXT) continue
+        for (idx in 0 until group.length) {
+            if (!group.isTrackSupported(idx)) continue
+            val id = group.getTrackFormat(idx).id.orEmpty()
+            if (id == expectedFormatId || id.endsWith(expectedFormatId)) {
+                return group to idx
+            }
+            if (id.contains(PlayerTrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX)) {
+                fallbackExternal = group to idx
+            }
+        }
+    }
+    return fallbackExternal
+}
+
+@OptIn(UnstableApi::class)
+private fun applyInitialTrackAction(
+    exoPlayer: Player,
+    tracks: Tracks,
+    action: TrackDefaultAction,
+) {
+    when (action) {
+        TrackDefaultAction.NoOp -> Unit
+
+        TrackDefaultAction.DisableSubtitles -> {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
+
+        is TrackDefaultAction.SelectSubtitle -> {
+            val group = tracks.groups.getOrNull(action.track.groupIndex) ?: return
+            if (group.type != C.TRACK_TYPE_TEXT || action.track.trackIndex !in 0 until group.length) return
+            if (!group.isTrackSupported(action.track.trackIndex)) return
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, action.track.trackIndex))
+                .build()
+        }
+
+        is TrackDefaultAction.SelectAudioAndSubtitle -> {
+            val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            var changed = false
+
+            action.audioTrack?.let { audio ->
+                val group = tracks.groups.getOrNull(audio.groupIndex)
+                if (group != null &&
+                    group.type == C.TRACK_TYPE_AUDIO &&
+                    audio.trackIndex in 0 until group.length &&
+                    group.isTrackSupported(audio.trackIndex)
+                ) {
+                    builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, audio.trackIndex))
+                    changed = true
+                }
+            }
+
+            if (action.disableSubtitles) {
+                builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                changed = true
+            } else {
+                action.subtitleTrack?.let { sub ->
+                    val group = tracks.groups.getOrNull(sub.groupIndex)
+                    if (group != null &&
+                        group.type == C.TRACK_TYPE_TEXT &&
+                        sub.trackIndex in 0 until group.length &&
+                        group.isTrackSupported(sub.trackIndex)
+                    ) {
+                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, sub.trackIndex))
+                        changed = true
+                    }
+                }
+            }
+
+            if (changed) {
+                exoPlayer.trackSelectionParameters = builder.build()
+            }
+        }
+    }
+}
+

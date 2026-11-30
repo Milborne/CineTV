@@ -14,6 +14,8 @@ import com.example.data.repository.SourcesRepository
 import com.example.data.settings.SettingsRepository
 import com.example.data.streams.AddonManifestCache
 import com.example.data.streams.StreamRepository
+import com.example.data.subtitles.SubtitleFileDownloader
+import com.example.data.subtitles.SubtitlesRepository
 import com.example.data.torrent.Libtorrent4jEngine
 import com.example.data.torrent.TorrentEngine
 import com.example.data.torrent.TorrentTempStorage
@@ -77,6 +79,17 @@ class CineTvApplication : Application() {
             addonDao = database.addonDao(),
             manifestCache = addonManifestCache,
         )
+    }
+
+    val subtitlesRepository: SubtitlesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SubtitlesRepository(
+            addonDao = database.addonDao(),
+            manifestCache = addonManifestCache,
+        )
+    }
+
+    val subtitleFileDownloader: SubtitleFileDownloader by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SubtitleFileDownloader.create(this)
     }
 
     // Motor torrent perezoso: nunca se instancia al iniciar la app, solo al reproducir un torrent.

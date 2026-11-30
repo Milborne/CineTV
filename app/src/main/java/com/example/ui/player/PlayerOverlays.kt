@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -233,6 +234,9 @@ fun TvPlayerControlsOverlay(
     onSeekToPosition: (Long) -> Unit,
     onBackClick: () -> Unit,
     onUserInteraction: () -> Unit,
+    audioSubtitlesFocusRequester: FocusRequester = remember { FocusRequester() },
+    onOpenAudioSubtitles: () -> Unit = {},
+    autoFocusPlayPause: Boolean = true,
     onPreviousChannel: (() -> Unit)? = null,
     onNextChannel: (() -> Unit)? = null,
     torrentTelemetryText: String? = null,
@@ -272,7 +276,7 @@ fun TvPlayerControlsOverlay(
     }
 
     LaunchedEffect(visible) {
-        if (visible) {
+        if (visible && autoFocusPlayPause) {
             playPauseFocusRequester.requestFocus()
         }
     }
@@ -539,7 +543,7 @@ fun TvPlayerControlsOverlay(
                             primary = false,
                             focusRequester = aspectRatioFocusRequester,
                             leftRequester = if (hasZapping) nextChannelFocusRequester else playPauseFocusRequester,
-                            rightRequester = FocusRequester.Cancel,
+                            rightRequester = audioSubtitlesFocusRequester,
                             upRequester = backFocusRequester,
                             downRequester = FocusRequester.Cancel,
                             onClick = {
@@ -547,6 +551,24 @@ fun TvPlayerControlsOverlay(
                                 onCycleResizeMode()
                             },
                             modifier = Modifier.testTag("player_aspect_ratio_button"),
+                        )
+
+                        TvCircleIconButton(
+                            icon = Icons.Filled.Subtitles,
+                            contentDescription = stringResource(R.string.cd_player_audio_subtitles),
+                            size = 54.dp,
+                            iconSize = 26.dp,
+                            primary = false,
+                            focusRequester = audioSubtitlesFocusRequester,
+                            leftRequester = aspectRatioFocusRequester,
+                            rightRequester = FocusRequester.Cancel,
+                            upRequester = backFocusRequester,
+                            downRequester = FocusRequester.Cancel,
+                            onClick = {
+                                onUserInteraction()
+                                onOpenAudioSubtitles()
+                            },
+                            modifier = Modifier.testTag("player_audio_subtitles_button"),
                         )
                     } else {
                         TvCircleIconButton(
@@ -619,7 +641,7 @@ fun TvPlayerControlsOverlay(
                             primary = false,
                             focusRequester = aspectRatioFocusRequester,
                             leftRequester = forwardFocusRequester,
-                            rightRequester = FocusRequester.Cancel,
+                            rightRequester = audioSubtitlesFocusRequester,
                             upRequester = backFocusRequester,
                             downRequester = FocusRequester.Cancel,
                             onClick = {
@@ -627,6 +649,24 @@ fun TvPlayerControlsOverlay(
                                 onCycleResizeMode()
                             },
                             modifier = Modifier.testTag("player_aspect_ratio_button"),
+                        )
+
+                        TvCircleIconButton(
+                            icon = Icons.Filled.Subtitles,
+                            contentDescription = stringResource(R.string.cd_player_audio_subtitles),
+                            size = 54.dp,
+                            iconSize = 26.dp,
+                            primary = false,
+                            focusRequester = audioSubtitlesFocusRequester,
+                            leftRequester = aspectRatioFocusRequester,
+                            rightRequester = FocusRequester.Cancel,
+                            upRequester = backFocusRequester,
+                            downRequester = FocusRequester.Cancel,
+                            onClick = {
+                                onUserInteraction()
+                                onOpenAudioSubtitles()
+                            },
+                            modifier = Modifier.testTag("player_audio_subtitles_button"),
                         )
                     }
                 }

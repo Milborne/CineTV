@@ -6,6 +6,7 @@ import com.example.data.catalog.CatalogImageCache
 import com.example.data.iptv.ChannelLogoCache
 import com.example.data.streams.AddonManifestCache
 import com.example.data.streams.StreamRepository
+import com.example.data.subtitles.SubtitlesRepository
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
@@ -46,6 +47,7 @@ object CacheCleaner {
         CatalogCache.clearAllActiveMemoryCaches()
         AddonManifestCache.clearAllActiveMemoryCaches()
         StreamRepository.clearAllActiveMemoryCaches()
+        SubtitlesRepository.clearAllActiveMemoryCaches()
         val appContext = context.applicationContext
         val cineTvApp = appContext as? com.example.CineTvApplication
         if (cineTvApp != null && cineTvApp.isTorrentEngineInitialized()) {

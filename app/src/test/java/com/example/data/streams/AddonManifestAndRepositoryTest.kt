@@ -6,6 +6,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.catalog.CatalogMediaType
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.Addon
+import com.example.data.subtitles.StremioSubtitlesClient
+import com.example.data.subtitles.SubtitleAddonSearchState
+import com.example.data.subtitles.SubtitlesRepository
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -340,5 +343,105 @@ class AddonManifestAndRepositoryTest {
         val stateAllExcluded = repo.resolveStreams(target, excludedAddonIds = setOf(id1, id2, id3)).toList().last()
         assertTrue(stateAllExcluded.allAddonsExcluded)
         assertTrue(stateAllExcluded.sources.isEmpty())
+    }
+
+    @Test
+    fun `subtitles repository queries eligible subtitles addons sorts preferred first caps at 40 and caches 10 minutes`() = runTest(testDispatcher) {
+        val dao = database.addonDao()
+        dao.insert(
+            Addon(
+                url = "https://subs.example.com/manifest.json",
+                baseUrl = "https://subs.example.com",
+                name = "OpenSubtitles",
+                version = "1.0.0",
+                enabled = true,
+            ),
+        )
+        dao.insert(
+            Addon(
+                url = "https://streamonly.example.com/manifest.json",
+                baseUrl = "https://streamonly.example.com",
+                name = "StreamOnly",
+                version = "1.0.0",
+                enabled = true,
+            ),
+        )
+
+        var nowMs = 1_700_000_000_000L
+        val manifestCache = AddonManifestCache(
+            cacheRootDir = tempCacheDir,
+            ioDispatcher = testDispatcher,
+            clock = { nowMs },
+            fetcher = { url ->
+                if (url.contains("subs.example.com")) {
+                    """{"id":"os","name":"OpenSubtitles","version":"1","resources":[{"name":"subtitles","types":["movie","series"],"idPrefixes":["tt"]}],"types":["movie","series"]}"""
+                } else {
+                    """{"id":"st","name":"StreamOnly","version":"1","resources":["stream"],"types":["movie","series"]}"""
+                }
+            },
+        )
+
+        var subtitleCalls = 0
+        var lastRequestedUrl = ""
+        val subtitlesClient = StremioSubtitlesClient(
+            ioDispatcher = testDispatcher,
+            rawDownloader = { reqUrl ->
+                subtitleCalls += 1
+                lastRequestedUrl = reqUrl
+                val items = buildString {
+                    append("""{"subtitles":[""")
+                    // 45 subtítulos en inglés + 2 en español para comprobar orden preferido + tope de 40
+                    for (i in 1..45) {
+                        append("""{"id":"en_$i","url":"https://dl.example.com/en_$i.srt","lang":"eng"},""")
+                    }
+                    append("""{"id":"es_1","url":"https://dl.example.com/es_1.srt","lang":"spa"},""")
+                    append("""{"id":"es_2","url":"https://dl.example.com/es_2.srt","lang":"es-419"}""")
+                    append("""]}""")
+                }
+                items
+            },
+        )
+
+        val repo = SubtitlesRepository(
+            addonDao = dao,
+            manifestCache = manifestCache,
+            subtitlesClient = subtitlesClient,
+            ioDispatcher = testDispatcher,
+            clock = { nowMs },
+        )
+
+        val firstResult = repo.searchSubtitles(
+            mediaType = CatalogMediaType.SERIES,
+            stremioId = "tt0903747:1:2",
+            preferredLanguageIso = "es",
+        )
+        assertTrue(firstResult is SubtitleAddonSearchState.Success)
+        val success = firstResult as SubtitleAddonSearchState.Success
+        assertEquals(1, subtitleCalls)
+        assertTrue(lastRequestedUrl.endsWith("/subtitles/series/tt0903747:1:2.json"))
+        assertEquals(SubtitlesRepository.MAX_TOTAL_SUBTITLES, success.totalCount)
+        assertTrue(success.wasTruncatedToCap)
+        // Idioma preferido (Español) aparece primero
+        assertTrue(success.groups.first().isPreferred)
+        assertEquals("Español", success.groups.first().languageLabel)
+
+        // Dentro de 10 minutos responde desde caché en memoria sin nueva petición HTTP
+        nowMs += 5L * 60L * 1000L
+        val cachedResult = repo.searchSubtitles(
+            mediaType = CatalogMediaType.SERIES,
+            stremioId = "tt0903747:1:2",
+            preferredLanguageIso = "es",
+        )
+        assertTrue(cachedResult is SubtitleAddonSearchState.Success)
+        assertEquals(1, subtitleCalls)
+
+        // Tras expirar los 10 minutos vuelve a consultar
+        nowMs += 6L * 60L * 1000L
+        repo.searchSubtitles(
+            mediaType = CatalogMediaType.SERIES,
+            stremioId = "tt0903747:1:2",
+            preferredLanguageIso = "es",
+        )
+        assertEquals(2, subtitleCalls)
     }
 }

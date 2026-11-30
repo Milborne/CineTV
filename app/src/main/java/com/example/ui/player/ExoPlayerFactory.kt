@@ -17,7 +17,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -25,7 +27,10 @@ import androidx.media3.ui.SubtitleView
 import com.example.R
 import com.example.data.settings.AppSettings
 import com.example.data.settings.BufferSize
+import com.example.data.settings.SeriesTrackChoice
+import com.example.data.settings.SubtitleEdge
 import com.example.data.settings.SubtitleSize
+import com.example.data.subtitles.SideloadedSubtitle
 import com.example.data.torrent.TorrentDataSource
 import com.example.data.torrent.TorrentErrorMapper
 import com.example.data.torrent.TorrentErrorType
@@ -125,22 +130,50 @@ object ExoPlayerFactory {
     fun buildInitialTrackSelectionParameters(
         context: Context,
         settings: AppSettings,
+        seriesChoice: SeriesTrackChoice? = null,
     ): TrackSelectionParameters {
-        val builder = TrackSelectionParameters.Builder(context.applicationContext)
-            .setPreferredAudioLanguage(settings.audioLanguage.isoCode)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        val preferredAudio = PlaybackTrackDefaultsPlanner.effectivePreferredAudioIso(
+            settings = settings,
+            seriesChoice = seriesChoice,
+        )
+        val seriesSubChoice = seriesChoice?.subtitleChoice?.trim()?.takeIf { it.isNotEmpty() }
 
-        if (settings.autoEnableSubtitles) {
-            builder
-                .setPreferredTextLanguage(settings.subtitleLanguage.isoCode)
-                .setSelectUndeterminedTextLanguage(true)
-                .setIgnoredTextSelectionFlags(0)
-        } else {
-            // No bloquea TRACK_TYPE_TEXT; únicamente evita la auto-selección inicial de pistas por defecto.
-            builder
-                .setPreferredTextLanguage(null)
-                .setSelectUndeterminedTextLanguage(false)
-                .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+        val builder = TrackSelectionParameters.Builder(context.applicationContext)
+            .setPreferredAudioLanguage(preferredAudio)
+
+        when {
+            seriesSubChoice == SeriesTrackChoice.SUBTITLE_OFF_VALUE -> {
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setPreferredTextLanguage(null)
+                    .setSelectUndeterminedTextLanguage(false)
+                    .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            }
+
+            seriesSubChoice != null -> {
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(seriesSubChoice)
+                    .setSelectUndeterminedTextLanguage(true)
+                    .setIgnoredTextSelectionFlags(0)
+            }
+
+            settings.autoEnableSubtitles -> {
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(settings.subtitleLanguage.isoCode)
+                    .setSelectUndeterminedTextLanguage(true)
+                    .setIgnoredTextSelectionFlags(0)
+            }
+
+            else -> {
+                // No bloquea TRACK_TYPE_TEXT; únicamente evita la auto-selección inicial de pistas por defecto.
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(null)
+                    .setSelectUndeterminedTextLanguage(false)
+                    .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            }
         }
 
         return builder.build()
@@ -150,6 +183,7 @@ object ExoPlayerFactory {
     fun createLowMemoryPlayer(
         context: Context,
         settings: AppSettings = AppSettings(),
+        seriesChoice: SeriesTrackChoice? = null,
         videoDiagnosticsListener: VideoDiagnosticsListener? = null,
         excludedVideoDecoderNames: Set<String> = emptySet(),
     ): ExoPlayer {
@@ -200,7 +234,11 @@ object ExoPlayerFactory {
             .build()
             .apply {
                 // Aplicado una sola vez al crear la instancia para no sobrescribir elecciones manuales.
-                trackSelectionParameters = buildInitialTrackSelectionParameters(appContext, settings)
+                trackSelectionParameters = buildInitialTrackSelectionParameters(
+                    context = appContext,
+                    settings = settings,
+                    seriesChoice = seriesChoice,
+                )
             }
     }
 
@@ -238,11 +276,17 @@ object ExoPlayerFactory {
         context: Context,
         streamUrl: String,
         requestHeaders: Map<String, String> = emptyMap(),
+        sideloadedSubtitle: SideloadedSubtitle? = null,
     ): MediaSource {
         val httpFactory = createHttpDataSourceFactory(requestHeaders = requestHeaders)
         val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
-        return DefaultMediaSourceFactory(dataSourceFactory)
+        val baseSource = DefaultMediaSourceFactory(dataSourceFactory)
             .createMediaSource(buildMediaItem(streamUrl))
+        return mergeWithSubtitleIfNeeded(
+            context = context,
+            baseSource = baseSource,
+            sideloadedSubtitle = sideloadedSubtitle,
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -250,16 +294,33 @@ object ExoPlayerFactory {
         subtitleView: SubtitleView?,
         subtitleSize: SubtitleSize,
     ) {
+        applySubtitleStyle(
+            subtitleView = subtitleView,
+            settings = AppSettings(subtitleSize = subtitleSize),
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    fun applySubtitleStyle(
+        subtitleView: SubtitleView?,
+        settings: AppSettings,
+    ) {
         if (subtitleView == null) return
+        val edgeType = when (settings.subtitleEdge) {
+            SubtitleEdge.NONE -> CaptionStyleCompat.EDGE_TYPE_NONE
+            SubtitleEdge.OUTLINE -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+            SubtitleEdge.SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        }
         subtitleView.setApplyEmbeddedStyles(false)
         subtitleView.setApplyEmbeddedFontSizes(false)
-        subtitleView.setFractionalTextSize(subtitleSize.fractionalTextSize)
+        subtitleView.setFractionalTextSize(settings.subtitleSize.fractionalTextSize)
+        subtitleView.setBottomPaddingFraction(settings.subtitleVerticalPosition.bottomPaddingFraction)
         subtitleView.setStyle(
             CaptionStyleCompat(
-                Color.WHITE,
-                0xB3000000.toInt(),
+                settings.subtitleTextColor.argbColor,
+                settings.subtitleBackground.argbColor,
                 Color.TRANSPARENT,
-                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                edgeType,
                 Color.BLACK,
                 null,
             ),
@@ -280,6 +341,44 @@ object ExoPlayerFactory {
             .build()
         return ProgressiveMediaSource.Factory(dataSourceFactory)
             .createMediaSource(mediaItem)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun buildTorrentMediaSourceWithSubtitle(
+        context: Context,
+        pieceAccess: TorrentPieceAccess,
+        sideloadedSubtitle: SideloadedSubtitle? = null,
+        onWaitingForPiecesChanged: (Boolean) -> Unit = {},
+    ): MediaSource {
+        val baseSource = buildTorrentMediaSource(
+            pieceAccess = pieceAccess,
+            onWaitingForPiecesChanged = onWaitingForPiecesChanged,
+        )
+        return mergeWithSubtitleIfNeeded(
+            context = context,
+            baseSource = baseSource,
+            sideloadedSubtitle = sideloadedSubtitle,
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun mergeWithSubtitleIfNeeded(
+        context: Context,
+        baseSource: MediaSource,
+        sideloadedSubtitle: SideloadedSubtitle?,
+    ): MediaSource {
+        if (sideloadedSubtitle == null) return baseSource
+        val subtitleConfig = MediaItem.SubtitleConfiguration.Builder(sideloadedSubtitle.fileUri)
+            .setMimeType(sideloadedSubtitle.mimeType)
+            .setLanguage(sideloadedSubtitle.languageCode)
+            .setLabel(sideloadedSubtitle.label)
+            .setId("${PlayerTrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}${sideloadedSubtitle.id}")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        val subtitleSource = SingleSampleMediaSource.Factory(
+            DefaultDataSource.Factory(context.applicationContext),
+        ).createMediaSource(subtitleConfig, C.TIME_UNSET)
+        return MergingMediaSource(baseSource, subtitleSource)
     }
 
     fun buildMediaItem(streamUrl: String): MediaItem {

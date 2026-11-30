@@ -114,9 +114,17 @@ fun SubtitlesAudioSettingsSection(
     subtitleLangFocusRequester: FocusRequester,
     audioLangFocusRequester: FocusRequester,
     subtitleSizeFocusRequester: FocusRequester,
+    subtitleTextColorFocusRequester: FocusRequester,
+    subtitleBackgroundFocusRequester: FocusRequester,
+    subtitleEdgeFocusRequester: FocusRequester,
+    subtitlePositionFocusRequester: FocusRequester,
     onOpenSubtitleLanguageSelector: () -> Unit,
     onOpenAudioLanguageSelector: () -> Unit,
     onOpenSubtitleSizeSelector: () -> Unit,
+    onOpenSubtitleTextColorSelector: () -> Unit,
+    onOpenSubtitleBackgroundSelector: () -> Unit,
+    onOpenSubtitleEdgeSelector: () -> Unit,
+    onOpenSubtitlePositionSelector: () -> Unit,
     onAutoEnableSubtitlesChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -155,6 +163,50 @@ fun SubtitlesAudioSettingsSection(
             onClick = onOpenSubtitleSizeSelector,
             testTag = "setting_subtitle_size",
             focusRequester = subtitleSizeFocusRequester,
+        )
+
+        SettingsRowDivider()
+
+        SettingSelectorRow(
+            title = stringResource(R.string.settings_subtitle_text_color_title),
+            subtitle = stringResource(R.string.settings_subtitle_text_color_subtitle),
+            currentValue = stringResource(settings.subtitleTextColor.labelRes),
+            onClick = onOpenSubtitleTextColorSelector,
+            testTag = "setting_subtitle_text_color",
+            focusRequester = subtitleTextColorFocusRequester,
+        )
+
+        SettingsRowDivider()
+
+        SettingSelectorRow(
+            title = stringResource(R.string.settings_subtitle_bg_title),
+            subtitle = stringResource(R.string.settings_subtitle_bg_subtitle),
+            currentValue = stringResource(settings.subtitleBackground.labelRes),
+            onClick = onOpenSubtitleBackgroundSelector,
+            testTag = "setting_subtitle_background",
+            focusRequester = subtitleBackgroundFocusRequester,
+        )
+
+        SettingsRowDivider()
+
+        SettingSelectorRow(
+            title = stringResource(R.string.settings_subtitle_edge_title),
+            subtitle = stringResource(R.string.settings_subtitle_edge_subtitle),
+            currentValue = stringResource(settings.subtitleEdge.labelRes),
+            onClick = onOpenSubtitleEdgeSelector,
+            testTag = "setting_subtitle_edge",
+            focusRequester = subtitleEdgeFocusRequester,
+        )
+
+        SettingsRowDivider()
+
+        SettingSelectorRow(
+            title = stringResource(R.string.settings_subtitle_position_title),
+            subtitle = stringResource(R.string.settings_subtitle_position_subtitle),
+            currentValue = stringResource(settings.subtitleVerticalPosition.labelRes),
+            onClick = onOpenSubtitlePositionSelector,
+            testTag = "setting_subtitle_vertical_position",
+            focusRequester = subtitlePositionFocusRequester,
         )
 
         SettingsRowDivider()

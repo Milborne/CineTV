@@ -560,4 +560,62 @@
     <string name="sources_incompatible_dialog_choose_other">Elegir otra fuente</string>
     <string name="sources_incompatible_dialog_try_anyway">Intentar de todas formas</string>
     <string name="cd_sources_incompatible_warning">Advertencia de compatibilidad de video</string>
+
+    <!-- Panel de Audio y subtítulos en el reproductor + Apariencia (Paso 8) -->
+    <string name="cd_player_audio_subtitles">Audio y subtítulos</string>
+    <string name="cd_player_tracks_close">Cerrar panel de audio y subtítulos</string>
+    <string name="player_tracks_panel_title">Audio y subtítulos</string>
+    <string name="player_tab_audio">Audio</string>
+    <string name="player_tab_subtitles">Subtítulos</string>
+    <string name="player_tab_appearance">Apariencia</string>
+    <string name="player_tracks_loading">Cargando pistas…</string>
+    <string name="player_tracks_empty_audio">No hay pistas de audio detectadas</string>
+    <string name="player_tracks_empty_subtitles">No hay subtítulos integrados en este video</string>
+    <string name="player_track_incompatible">No compatible con este dispositivo</string>
+    <string name="player_track_fallback_name">Pista %1$d</string>
+    <string name="player_subtitles_off">Desactivados</string>
+    <string name="player_subtitles_off_subtitle">Ocultar todos los subtítulos en pantalla</string>
+    <string name="player_subtitle_forced_tag">Forzados</string>
+    <string name="player_subtitle_sdh_tag">SDH</string>
+    <string name="player_subtitle_external_tag">Externo</string>
+    <string name="player_tracks_panel_dpad_hint">◀ ▶ Cambiar pestaña • ▲ ▼ Elegir • OK Aplicar • Atrás Cerrar</string>
+
+    <string name="player_subtitles_search_addons">Buscar en addons</string>
+    <string name="player_subtitles_search_addons_subtitle">Consultar subtítulos externos en tus addons activos</string>
+    <string name="player_subtitles_searching">Buscando subtítulos en addons…</string>
+    <string name="player_subtitles_no_id">No disponible para reproducción directa sin ID de título</string>
+    <string name="player_subtitles_no_addons">Ningún addon activo ofrece el recurso de subtítulos</string>
+    <string name="player_subtitles_empty_results">No se encontraron subtítulos en tus addons para este título</string>
+    <string name="player_subtitles_error">No se pudieron obtener subtítulos de los addons</string>
+    <string name="player_subtitles_retry">Reintentar búsqueda</string>
+    <string name="player_subtitles_downloading">Descargando subtítulo…</string>
+    <string name="player_subtitles_download_error">No se pudo descargar o abrir este subtítulo</string>
+    <string name="player_subtitles_addon_source">Addon: %1$s</string>
+    <string name="player_subtitles_results_limit_note">Mostrando hasta %1$d subtítulos</string>
+
+    <string name="player_appearance_preview_label">Vista previa en vivo</string>
+    <string name="player_appearance_preview_sample">Este es un ejemplo de subtítulo en CineTV.</string>
+
+    <string name="settings_subtitle_text_color_title">Color de subtítulos</string>
+    <string name="settings_subtitle_text_color_subtitle">Color principal del texto de los subtítulos</string>
+    <string name="settings_sub_color_white">Blanco</string>
+    <string name="settings_sub_color_yellow">Amarillo</string>
+
+    <string name="settings_subtitle_bg_title">Fondo de subtítulos</string>
+    <string name="settings_subtitle_bg_subtitle">Caja de contraste detrás del texto</string>
+    <string name="settings_sub_bg_none">Ninguno</string>
+    <string name="settings_sub_bg_semi">Semitransparente</string>
+    <string name="settings_sub_bg_solid">Sólido</string>
+
+    <string name="settings_subtitle_edge_title">Borde de subtítulos</string>
+    <string name="settings_subtitle_edge_subtitle">Contorno o sombra para mejorar la lectura</string>
+    <string name="settings_sub_edge_none">Ninguno</string>
+    <string name="settings_sub_edge_outline">Contorno</string>
+    <string name="settings_sub_edge_shadow">Sombra</string>
+
+    <string name="settings_subtitle_position_title">Posición vertical de subtítulos</string>
+    <string name="settings_subtitle_position_subtitle">Altura de los subtítulos desde el borde inferior</string>
+    <string name="settings_sub_pos_low">Baja</string>
+    <string name="settings_sub_pos_medium">Media</string>
+    <string name="settings_sub_pos_high">Alta</string>
 </resources>

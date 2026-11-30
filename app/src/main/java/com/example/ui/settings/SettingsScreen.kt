@@ -69,7 +69,11 @@ import com.example.data.settings.IptvAutoUpdateInterval
 import com.example.data.settings.MediaLanguage
 import com.example.data.settings.PreferredQuality
 import com.example.data.settings.SettingsRepository
+import com.example.data.settings.SubtitleBackground
+import com.example.data.settings.SubtitleEdge
 import com.example.data.settings.SubtitleSize
+import com.example.data.settings.SubtitleTextColor
+import com.example.data.settings.SubtitleVerticalPosition
 import com.example.data.settings.TorrentDownloadLimit
 import com.example.data.settings.TorrentMaxCacheSize
 import com.example.data.settings.TorrentUploadLimit
@@ -95,6 +99,10 @@ private enum class ActiveSelectorDialog {
     SUBTITLE_LANGUAGE,
     AUDIO_LANGUAGE,
     SUBTITLE_SIZE,
+    SUBTITLE_TEXT_COLOR,
+    SUBTITLE_BACKGROUND,
+    SUBTITLE_EDGE,
+    SUBTITLE_POSITION,
     DEFAULT_IPTV_LIST,
     IPTV_AUTO_UPDATE,
     EPG_URL,
@@ -136,6 +144,10 @@ fun SettingsScreen(
     val subtitleLangFocusRequester = remember { FocusRequester() }
     val audioLangFocusRequester = remember { FocusRequester() }
     val subtitleSizeFocusRequester = remember { FocusRequester() }
+    val subtitleTextColorFocusRequester = remember { FocusRequester() }
+    val subtitleBackgroundFocusRequester = remember { FocusRequester() }
+    val subtitleEdgeFocusRequester = remember { FocusRequester() }
+    val subtitlePositionFocusRequester = remember { FocusRequester() }
     val addonsRowFocusRequester = remember { FocusRequester() }
     val iptvRowFocusRequester = remember { FocusRequester() }
     val defaultListRowFocusRequester = remember { FocusRequester() }
@@ -259,6 +271,10 @@ fun SettingsScreen(
                             subtitleLangFocusRequester = subtitleLangFocusRequester,
                             audioLangFocusRequester = audioLangFocusRequester,
                             subtitleSizeFocusRequester = subtitleSizeFocusRequester,
+                            subtitleTextColorFocusRequester = subtitleTextColorFocusRequester,
+                            subtitleBackgroundFocusRequester = subtitleBackgroundFocusRequester,
+                            subtitleEdgeFocusRequester = subtitleEdgeFocusRequester,
+                            subtitlePositionFocusRequester = subtitlePositionFocusRequester,
                             onOpenSubtitleLanguageSelector = {
                                 pendingRestoreFocusRequester = subtitleLangFocusRequester
                                 activeDialog = ActiveSelectorDialog.SUBTITLE_LANGUAGE
@@ -270,6 +286,22 @@ fun SettingsScreen(
                             onOpenSubtitleSizeSelector = {
                                 pendingRestoreFocusRequester = subtitleSizeFocusRequester
                                 activeDialog = ActiveSelectorDialog.SUBTITLE_SIZE
+                            },
+                            onOpenSubtitleTextColorSelector = {
+                                pendingRestoreFocusRequester = subtitleTextColorFocusRequester
+                                activeDialog = ActiveSelectorDialog.SUBTITLE_TEXT_COLOR
+                            },
+                            onOpenSubtitleBackgroundSelector = {
+                                pendingRestoreFocusRequester = subtitleBackgroundFocusRequester
+                                activeDialog = ActiveSelectorDialog.SUBTITLE_BACKGROUND
+                            },
+                            onOpenSubtitleEdgeSelector = {
+                                pendingRestoreFocusRequester = subtitleEdgeFocusRequester
+                                activeDialog = ActiveSelectorDialog.SUBTITLE_EDGE
+                            },
+                            onOpenSubtitlePositionSelector = {
+                                pendingRestoreFocusRequester = subtitlePositionFocusRequester
+                                activeDialog = ActiveSelectorDialog.SUBTITLE_POSITION
                             },
                             onAutoEnableSubtitlesChanged = viewModel::setAutoEnableSubtitles,
                         )
@@ -472,6 +504,70 @@ fun SettingsScreen(
                 selectedValue = uiState.settings.subtitleSize,
                 onSelect = { selected ->
                     viewModel.setSubtitleSize(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.SUBTITLE_TEXT_COLOR -> {
+            val options = remember {
+                SubtitleTextColor.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_subtitle_text_color_title),
+                options = options,
+                selectedValue = uiState.settings.subtitleTextColor,
+                onSelect = { selected ->
+                    viewModel.setSubtitleTextColor(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.SUBTITLE_BACKGROUND -> {
+            val options = remember {
+                SubtitleBackground.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_subtitle_bg_title),
+                options = options,
+                selectedValue = uiState.settings.subtitleBackground,
+                onSelect = { selected ->
+                    viewModel.setSubtitleBackground(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.SUBTITLE_EDGE -> {
+            val options = remember {
+                SubtitleEdge.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_subtitle_edge_title),
+                options = options,
+                selectedValue = uiState.settings.subtitleEdge,
+                onSelect = { selected ->
+                    viewModel.setSubtitleEdge(selected)
+                    activeDialog = null
+                },
+                onDismiss = { activeDialog = null },
+            )
+        }
+
+        ActiveSelectorDialog.SUBTITLE_POSITION -> {
+            val options = remember {
+                SubtitleVerticalPosition.entries.map { SelectorOption(it, it.labelRes) }
+            }
+            SettingsSelectorDialog(
+                title = stringResource(R.string.settings_subtitle_position_title),
+                options = options,
+                selectedValue = uiState.settings.subtitleVerticalPosition,
+                onSelect = { selected ->
+                    viewModel.setSubtitleVerticalPosition(selected)
                     activeDialog = null
                 },
                 onDismiss = { activeDialog = null },

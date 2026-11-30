@@ -27,15 +27,27 @@ data class AddonStreamResourceSpec(
 
 data class AddonManifestCapabilities(
     val streamResources: List<AddonStreamResourceSpec>,
+    val subtitleResources: List<AddonStreamResourceSpec> = emptyList(),
 ) {
     fun supportsStream(
+        mediaType: CatalogMediaType,
+        contentId: String,
+    ): Boolean = supportsResource(streamResources, mediaType, contentId)
+
+    fun supportsSubtitles(
+        mediaType: CatalogMediaType,
+        contentId: String,
+    ): Boolean = supportsResource(subtitleResources, mediaType, contentId)
+
+    private fun supportsResource(
+        specs: List<AddonStreamResourceSpec>,
         mediaType: CatalogMediaType,
         contentId: String,
     ): Boolean {
         val targetType = mediaType.apiValue.lowercase(Locale.ROOT)
         val cleanId = contentId.trim()
         if (cleanId.isEmpty()) return false
-        return streamResources.any { spec ->
+        return specs.any { spec ->
             val typeMatch = spec.types.any { it.equals(targetType, ignoreCase = true) }
             if (!typeMatch) return@any false
             // Si el manifiesto declara idPrefixes, el ID de contenido debe coincidir con alguno (p. ej. "tt").
@@ -233,9 +245,9 @@ class AddonManifestCache(
         }
 
         /**
-         * Parsea los recursos `"stream"` del manifiesto Stremio soportando tanto:
-         * - cadenas simples (`"stream"`, que heredan `types` e `idPrefixes` de nivel raíz), como
-         * - objetos (`{"name":"stream", "types":[...], "idPrefixes":[...]}`).
+         * Parsea los recursos `"stream"` y `"subtitles"` del manifiesto Stremio soportando tanto:
+         * - cadenas simples (`"stream"`, `"subtitles"` que heredan `types` e `idPrefixes` de nivel raíz), como
+         * - objetos (`{"name":"stream"|"subtitles", "types":[...], "idPrefixes":[...]}`).
          */
         fun parseManifestCapabilities(rawJson: String): AddonManifestCapabilities? {
             val trimmed = rawJson.trim()
@@ -249,15 +261,26 @@ class AddonManifestCache(
 
             val topLevelTypes = readStringSet(root.optJSONArray("types"))
             val topLevelPrefixes = readStringList(root.optJSONArray("idPrefixes"))
-            val resourcesArray = root.optJSONArray("resources") ?: return AddonManifestCapabilities(emptyList())
+            val resourcesArray = root.optJSONArray("resources") ?: return AddonManifestCapabilities(
+                streamResources = emptyList(),
+                subtitleResources = emptyList(),
+            )
 
-            val specs = ArrayList<AddonStreamResourceSpec>()
+            val streamSpecs = ArrayList<AddonStreamResourceSpec>()
+            val subtitleSpecs = ArrayList<AddonStreamResourceSpec>()
             for (i in 0 until resourcesArray.length()) {
                 val entry = resourcesArray.opt(i) ?: continue
                 when (entry) {
                     is String -> {
-                        if (entry.trim().equals("stream", ignoreCase = true)) {
-                            specs.add(
+                        val resourceName = entry.trim()
+                        when {
+                            resourceName.equals("stream", ignoreCase = true) -> streamSpecs.add(
+                                AddonStreamResourceSpec(
+                                    types = topLevelTypes,
+                                    idPrefixes = topLevelPrefixes,
+                                ),
+                            )
+                            resourceName.equals("subtitles", ignoreCase = true) -> subtitleSpecs.add(
                                 AddonStreamResourceSpec(
                                     types = topLevelTypes,
                                     idPrefixes = topLevelPrefixes,
@@ -268,28 +291,35 @@ class AddonManifestCache(
 
                     is JSONObject -> {
                         val name = (entry.opt("name") as? String)?.trim().orEmpty()
-                        if (name.equals("stream", ignoreCase = true)) {
-                            val resourceTypes = if (entry.has("types") && !entry.isNull("types")) {
-                                readStringSet(entry.optJSONArray("types"))
-                            } else {
-                                topLevelTypes
-                            }
-                            val resourcePrefixes = if (entry.has("idPrefixes") && !entry.isNull("idPrefixes")) {
-                                readStringList(entry.optJSONArray("idPrefixes"))
-                            } else {
-                                topLevelPrefixes
-                            }
-                            specs.add(
-                                AddonStreamResourceSpec(
-                                    types = resourceTypes,
-                                    idPrefixes = resourcePrefixes,
-                                ),
-                            )
+                        val targetList = when {
+                            name.equals("stream", ignoreCase = true) -> streamSpecs
+                            name.equals("subtitles", ignoreCase = true) -> subtitleSpecs
+                            else -> null
+                        } ?: continue
+
+                        val resourceTypes = if (entry.has("types") && !entry.isNull("types")) {
+                            readStringSet(entry.optJSONArray("types"))
+                        } else {
+                            topLevelTypes
                         }
+                        val resourcePrefixes = if (entry.has("idPrefixes") && !entry.isNull("idPrefixes")) {
+                            readStringList(entry.optJSONArray("idPrefixes"))
+                        } else {
+                            topLevelPrefixes
+                        }
+                        targetList.add(
+                            AddonStreamResourceSpec(
+                                types = resourceTypes,
+                                idPrefixes = resourcePrefixes,
+                            ),
+                        )
                     }
                 }
             }
-            return AddonManifestCapabilities(streamResources = specs)
+            return AddonManifestCapabilities(
+                streamResources = streamSpecs,
+                subtitleResources = subtitleSpecs,
+            )
         }
 
         private fun readStringSet(array: JSONArray?): Set<String> {

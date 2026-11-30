@@ -49,6 +49,64 @@ enum class SubtitleSize(
     }
 }
 
+enum class SubtitleTextColor(
+    val storageValue: String,
+    val argbColor: Int,
+    @StringRes val labelRes: Int,
+) {
+    WHITE("white", android.graphics.Color.WHITE, R.string.settings_sub_color_white),
+    YELLOW("yellow", android.graphics.Color.YELLOW, R.string.settings_sub_color_yellow);
+
+    companion object {
+        fun fromStorage(value: String?): SubtitleTextColor =
+            entries.firstOrNull { it.storageValue == value } ?: WHITE
+    }
+}
+
+enum class SubtitleBackground(
+    val storageValue: String,
+    val argbColor: Int,
+    @StringRes val labelRes: Int,
+) {
+    NONE("none", android.graphics.Color.TRANSPARENT, R.string.settings_sub_bg_none),
+    SEMI_TRANSPARENT("semi", 0xB3000000.toInt(), R.string.settings_sub_bg_semi),
+    SOLID("solid", android.graphics.Color.BLACK, R.string.settings_sub_bg_solid);
+
+    companion object {
+        fun fromStorage(value: String?): SubtitleBackground =
+            entries.firstOrNull { it.storageValue == value } ?: SEMI_TRANSPARENT
+    }
+}
+
+enum class SubtitleEdge(
+    val storageValue: String,
+    @StringRes val labelRes: Int,
+) {
+    NONE("none", R.string.settings_sub_edge_none),
+    OUTLINE("outline", R.string.settings_sub_edge_outline),
+    SHADOW("shadow", R.string.settings_sub_edge_shadow);
+
+    companion object {
+        fun fromStorage(value: String?): SubtitleEdge =
+            entries.firstOrNull { it.storageValue == value } ?: SHADOW
+    }
+}
+
+enum class SubtitleVerticalPosition(
+    val storageValue: String,
+    val bottomPaddingFraction: Float,
+    @StringRes val labelRes: Int,
+) {
+    LOW("low", 0.08f, R.string.settings_sub_pos_low),
+    MEDIUM("medium", 0.16f, R.string.settings_sub_pos_medium),
+    HIGH("high", 0.26f, R.string.settings_sub_pos_high);
+
+    companion object {
+        fun fromStorage(value: String?): SubtitleVerticalPosition =
+            entries.firstOrNull { it.storageValue == value } ?: LOW
+    }
+}
+
 enum class BufferSize(
     val storageValue: String,
     @StringRes val labelRes: Int,
@@ -130,6 +188,19 @@ enum class TorrentUploadLimit(
 }
 
 @Immutable
+data class SeriesTrackChoice(
+    val seriesId: String,
+    val audioLanguage: String? = null,
+    /** Código de idioma normalizado o [SUBTITLE_OFF_VALUE] ("off") para subtítulos desactivados manualmente. */
+    val subtitleChoice: String? = null,
+    val updatedAtMs: Long = 0L,
+) {
+    companion object {
+        const val SUBTITLE_OFF_VALUE: String = "off"
+    }
+}
+
+@Immutable
 data class AppSettings(
     // TODO: Aplicar preferredQuality al selector de streams adaptativos/fuentes en pasos futuros.
     val preferredQuality: PreferredQuality = PreferredQuality.AUTO,
@@ -139,6 +210,10 @@ data class AppSettings(
     val subtitleLanguage: MediaLanguage = MediaLanguage.ES,
     val audioLanguage: MediaLanguage = MediaLanguage.ES,
     val subtitleSize: SubtitleSize = SubtitleSize.MEDIUM,
+    val subtitleTextColor: SubtitleTextColor = SubtitleTextColor.WHITE,
+    val subtitleBackground: SubtitleBackground = SubtitleBackground.SEMI_TRANSPARENT,
+    val subtitleEdge: SubtitleEdge = SubtitleEdge.SHADOW,
+    val subtitleVerticalPosition: SubtitleVerticalPosition = SubtitleVerticalPosition.LOW,
     val autoEnableSubtitles: Boolean = false,
     val bufferSize: BufferSize = BufferSize.MEDIUM,
     val lowMemoryMode: Boolean = false,

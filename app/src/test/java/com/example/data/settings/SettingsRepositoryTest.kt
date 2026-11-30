@@ -48,6 +48,10 @@ class SettingsRepositoryTest {
             assertEquals(MediaLanguage.ES, defaults.subtitleLanguage)
             assertEquals(MediaLanguage.ES, defaults.audioLanguage)
             assertEquals(SubtitleSize.MEDIUM, defaults.subtitleSize)
+            assertEquals(SubtitleTextColor.WHITE, defaults.subtitleTextColor)
+            assertEquals(SubtitleBackground.SEMI_TRANSPARENT, defaults.subtitleBackground)
+            assertEquals(SubtitleEdge.SHADOW, defaults.subtitleEdge)
+            assertEquals(SubtitleVerticalPosition.LOW, defaults.subtitleVerticalPosition)
             assertFalse(defaults.autoEnableSubtitles)
             assertEquals(BufferSize.MEDIUM, defaults.bufferSize)
             assertFalse(defaults.lowMemoryMode)
@@ -64,6 +68,10 @@ class SettingsRepositoryTest {
             repo1.setSubtitleLanguage(MediaLanguage.PT)
             repo1.setAudioLanguage(MediaLanguage.EN)
             repo1.setSubtitleSize(SubtitleSize.LARGE)
+            repo1.setSubtitleTextColor(SubtitleTextColor.YELLOW)
+            repo1.setSubtitleBackground(SubtitleBackground.SOLID)
+            repo1.setSubtitleEdge(SubtitleEdge.OUTLINE)
+            repo1.setSubtitleVerticalPosition(SubtitleVerticalPosition.HIGH)
             repo1.setAutoEnableSubtitles(true)
             repo1.setBufferSize(BufferSize.LARGE)
             repo1.setLowMemoryMode(true)
@@ -93,6 +101,10 @@ class SettingsRepositoryTest {
             assertEquals(MediaLanguage.PT, updated.subtitleLanguage)
             assertEquals(MediaLanguage.EN, updated.audioLanguage)
             assertEquals(SubtitleSize.LARGE, updated.subtitleSize)
+            assertEquals(SubtitleTextColor.YELLOW, updated.subtitleTextColor)
+            assertEquals(SubtitleBackground.SOLID, updated.subtitleBackground)
+            assertEquals(SubtitleEdge.OUTLINE, updated.subtitleEdge)
+            assertEquals(SubtitleVerticalPosition.HIGH, updated.subtitleVerticalPosition)
             assertTrue(updated.autoEnableSubtitles)
             assertEquals(BufferSize.LARGE, updated.bufferSize)
             assertTrue(updated.lowMemoryMode)
@@ -186,6 +198,8 @@ class SettingsRepositoryTest {
         val appCache = File(sandbox, "cache").apply { mkdirs() }
         val imageCache = File(appCache, "image_cache").apply { mkdirs() }
         val tempImage = File(imageCache, "poster.jpg").apply { writeBytes(ByteArray(2048)) }
+        val subtitlesCache = File(appCache, "subtitles").apply { mkdirs() }
+        val tempSubtitle = File(subtitlesCache, "sub_cached.srt").apply { writeText("1\n00:00:01,000 --> 00:00:02,000\nHola\n") }
         val tempFile = File(appCache, "temp_response.tmp").apply { writeText("temp") }
 
         val simpleCacheByName = File(appCache, "exoplayer").apply { mkdirs() }
@@ -202,9 +216,10 @@ class SettingsRepositoryTest {
         try {
             val result = CacheCleaner.clearDirectories(listOf(appCache))
 
-            assertEquals(2, result.deletedFiles)
+            assertEquals(3, result.deletedFiles)
             assertTrue(result.freedBytes >= 2048L)
             assertFalse(tempImage.exists())
+            assertFalse(tempSubtitle.exists())
             assertFalse(tempFile.exists())
 
             // SimpleCache, Room y DataStore deben permanecer intactos
@@ -214,6 +229,59 @@ class SettingsRepositoryTest {
             assertTrue(dataStoreFile.exists())
         } finally {
             sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `series track memory persists across restart and caps at 200 newest entries`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempFile = File(context.cacheDir, "test_series_tracks_${UUID.randomUUID()}.preferences_pb")
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var nowMs = 1_000L
+
+        try {
+            val dataStore1 = PreferenceDataStoreFactory.create(
+                scope = scope1,
+                produceFile = { tempFile },
+            )
+            val repo1 = SettingsRepository(dataStore1, clock = { nowMs })
+
+            for (i in 1..205) {
+                nowMs += 10L
+                val id = "tt%07d".format(i)
+                repo1.saveSeriesAudioChoice(id, if (i % 2 == 0) "en" else "es")
+                repo1.saveSeriesSubtitleChoice(
+                    id,
+                    if (i % 3 == 0) SeriesTrackChoice.SUBTITLE_OFF_VALUE else "es",
+                )
+            }
+
+            scope1.cancel()
+
+            val dataStore2 = PreferenceDataStoreFactory.create(
+                scope = scope2,
+                produceFile = { tempFile },
+            )
+            val repo2 = SettingsRepository(dataStore2, clock = { nowMs })
+
+            // Los 5 más antiguos (1..5) deben haberse purgado para respetar el tope de 200
+            for (i in 1..5) {
+                val evicted = repo2.getSeriesTrackChoice("tt%07d".format(i))
+                assertEquals(null, evicted)
+            }
+            // Los 200 más recientes (6..205) deben persistir íntegros
+            val keptOldest = repo2.getSeriesTrackChoice("tt%07d".format(6))
+            assertEquals("en", keptOldest?.audioLanguage)
+            assertEquals(SeriesTrackChoice.SUBTITLE_OFF_VALUE, keptOldest?.subtitleChoice)
+
+            val keptNewest = repo2.getSeriesTrackChoice("tt%07d".format(205))
+            assertEquals("es", keptNewest?.audioLanguage)
+            assertEquals("es", keptNewest?.subtitleChoice)
+        } finally {
+            scope1.cancel()
+            scope2.cancel()
+            tempFile.delete()
         }
     }
 }
