@@ -40,8 +40,12 @@ import com.example.ui.util.tvOverscanSafePadding
 fun CineTvHomeScreen(
     onOpenCatalogDetail: (CatalogItem) -> Unit = {},
     onOpenLiveChannel: (Channel) -> Unit = {},
+    onOpenLiveChannelWithZapList: ((Channel, List<Long>) -> Unit)? = null,
+    onOpenFavorites: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenIptvSettings: () -> Unit = {},
+    focusFavoritesOnEnter: Boolean = false,
+    onFavoritesFocusConsumed: () -> Unit = {},
     focusSettingsOnEnter: Boolean = false,
     onSettingsFocusConsumed: () -> Unit = {},
     returnFocusToChannelId: Long? = null,
@@ -66,6 +70,7 @@ fun CineTvHomeScreen(
     val tabFocusRequesters = remember {
         CatalogTab.entries.associateWith { FocusRequester() }
     }
+    val favoritesFocusRequester = remember { FocusRequester() }
     val settingsFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
     var isContentFocused by remember { mutableStateOf(false) }
@@ -74,10 +79,20 @@ fun CineTvHomeScreen(
     // Foco inicial:
     // - Si volvemos desde el reproductor en vivo o desde el detalle de catálogo, dejar que
     //   el panel activo restaure el foco exactamente en el ítem correspondiente.
+    // - Si volvemos desde Favoritos, enfocar el corazón.
     // - Si volvemos desde Configuración, enfocar el engranaje.
     // - Al abrir Home normalmente, enfocar la pestaña activa.
-    LaunchedEffect(focusSettingsOnEnter, returnFocusToChannelId, returnFocusToCatalogItemId) {
+    LaunchedEffect(
+        focusFavoritesOnEnter,
+        focusSettingsOnEnter,
+        returnFocusToChannelId,
+        returnFocusToCatalogItemId,
+    ) {
         if (returnFocusToChannelId != null || returnFocusToCatalogItemId != null) {
+            hasAppliedInitialFocus = true
+        } else if (focusFavoritesOnEnter) {
+            favoritesFocusRequester.requestFocus()
+            onFavoritesFocusConsumed()
             hasAppliedInitialFocus = true
         } else if (focusSettingsOnEnter) {
             settingsFocusRequester.requestFocus()
@@ -120,12 +135,17 @@ fun CineTvHomeScreen(
                 isWideLayout = isWideLayout,
                 isContentFocused = isContentFocused,
                 tabFocusRequesters = tabFocusRequesters,
+                favoritesFocusRequester = favoritesFocusRequester,
                 settingsFocusRequester = settingsFocusRequester,
                 contentFocusRequester = contentFocusRequester,
                 onTabSelected = { tab ->
                     viewModel.selectTab(tab)
                 },
                 onTabFocused = {
+                    isContentFocused = false
+                },
+                onFavoritesClick = onOpenFavorites,
+                onFavoritesFocused = {
                     isContentFocused = false
                 },
                 onSettingsClick = onOpenSettings,
@@ -144,6 +164,7 @@ fun CineTvHomeScreen(
                         },
                         onOpenIptvSettings = onOpenIptvSettings,
                         onPlayChannel = onOpenLiveChannel,
+                        onPlayChannelWithContext = onOpenLiveChannelWithZapList,
                         returnFocusToChannelId = returnFocusToChannelId,
                         onChannelFocusRestored = onChannelFocusRestored,
                         modifier = Modifier.weight(1f),

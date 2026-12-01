@@ -30,6 +30,8 @@ class M3uLineParser(
     private var pending: PendingExtInf? = null
     private var nextPosition: Int = 0
     private var isFirstLine: Boolean = true
+    private val canonicalCategoryNames: HashMap<String, String> = HashMap(32)
+    private val seenChannels: CompactChannelDedupSet = CompactChannelDedupSet()
 
     fun feedLine(rawLine: String): Channel? {
         val cleaned = if (isFirstLine) {
@@ -73,6 +75,13 @@ class M3uLineParser(
             ?.takeIf { it.isNotEmpty() }
             ?: DEFAULT_CHANNEL_GROUP
 
+        val normalizedName = ChannelCategoryNormalizer.normalizeForSearch(resolvedName)
+        val normalizedGroup = ChannelCategoryNormalizer.normalizeForSearch(resolvedGroup)
+        val rawFirstCategory = ChannelCategoryNormalizer.extractFirstCategoryDisplay(currentPending.groupTitle)
+        val primaryKey = ChannelCategoryNormalizer.normalizeCategoryKey(rawFirstCategory)
+        val canonicalPrimary = canonicalCategoryNames.getOrPut(primaryKey) { rawFirstCategory }
+        val isDuplicate = !seenChannels.add(normalizedName, normalizedUrl)
+
         return Channel(
             listId = listId,
             name = resolvedName,
@@ -81,6 +90,11 @@ class M3uLineParser(
             streamUrl = normalizedUrl,
             tvgId = currentPending.tvgId,
             position = position,
+            primaryCategory = canonicalPrimary,
+            primaryCategoryKey = primaryKey,
+            normalizedName = normalizedName,
+            normalizedGroupTitle = normalizedGroup,
+            isDuplicate = isDuplicate,
         )
     }
 

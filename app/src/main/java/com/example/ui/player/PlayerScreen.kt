@@ -117,10 +117,16 @@ fun PlayerScreen(
     subtitle: String? = null,
     sessionId: Long = 0L,
     liveChannelId: Long? = null,
+    liveZapChannelIds: List<Long> = emptyList(),
     requestHeaders: Map<String, String> = emptyMap(),
     progressKey: String? = null,
     contentMediaType: CatalogMediaType? = null,
     stremioContentId: String? = null,
+    contentTitle: String? = null,
+    posterUrl: String? = null,
+    season: Int? = null,
+    episode: Int? = null,
+    episodeTitle: String? = null,
     torrentFileIdx: Int? = null,
     torrentEngineOverride: TorrentEngine? = null,
     onLiveChannelChanged: (Long) -> Unit = {},
@@ -179,10 +185,16 @@ fun PlayerScreen(
         initialSubtitle = subtitle,
         sessionId = sessionId,
         initialLiveChannelId = liveChannelId,
+        initialLiveZapChannelIds = liveZapChannelIds,
         requestHeaders = requestHeaders,
         initialProgressKey = progressKey,
         contentMediaType = contentMediaType,
         stremioContentId = stremioContentId,
+        contentTitle = contentTitle,
+        posterUrl = posterUrl,
+        season = season,
+        episode = episode,
+        episodeTitle = episodeTitle,
         seriesId = seriesId,
         torrentFileIdx = torrentFileIdx,
         torrentEngineOverride = torrentEngineOverride,
@@ -204,10 +216,16 @@ private fun PlayerSessionScreen(
     initialSubtitle: String?,
     sessionId: Long,
     initialLiveChannelId: Long?,
+    initialLiveZapChannelIds: List<Long>,
     requestHeaders: Map<String, String>,
     initialProgressKey: String?,
     contentMediaType: CatalogMediaType?,
     stremioContentId: String?,
+    contentTitle: String?,
+    posterUrl: String?,
+    season: Int?,
+    episode: Int?,
+    episodeTitle: String?,
     seriesId: String?,
     torrentFileIdx: Int?,
     torrentEngineOverride: TorrentEngine?,
@@ -244,7 +262,15 @@ private fun PlayerSessionScreen(
         title = initialTitle,
         subtitle = initialSubtitle,
         liveChannelId = initialLiveChannelId,
+        liveZapChannelIds = initialLiveZapChannelIds,
         progressKey = initialProgressKey,
+        contentMediaType = contentMediaType,
+        stremioContentId = stremioContentId,
+        contentTitle = contentTitle,
+        posterUrl = posterUrl,
+        season = season,
+        episode = episode,
+        episodeTitle = episodeTitle,
         settingsRepository = settingsRepository,
     )
     LaunchedEffect(
@@ -254,16 +280,32 @@ private fun PlayerSessionScreen(
         initialTitle,
         initialSubtitle,
         initialLiveChannelId,
+        initialLiveZapChannelIds,
         initialProgressKey,
+        contentMediaType,
+        stremioContentId,
+        contentTitle,
+        posterUrl,
+        season,
+        episode,
+        episodeTitle,
     ) {
         viewModel.openStream(
             streamUrl = initialStreamUrl,
             title = initialTitle,
             sessionId = sessionId,
             liveChannelId = initialLiveChannelId,
+            liveZapChannelIds = initialLiveZapChannelIds,
             progressKey = initialProgressKey,
             subtitle = initialSubtitle,
             attemptId = activeAttemptId,
+            contentMediaType = contentMediaType,
+            stremioContentId = stremioContentId,
+            contentTitle = contentTitle,
+            posterUrl = posterUrl,
+            season = season,
+            episode = episode,
+            episodeTitle = episodeTitle,
         )
     }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -1138,6 +1180,14 @@ private fun PlayerSessionScreen(
         }
     }
 
+    // Ocultar confirmación temporal al alternar favorito desde el HUD
+    LaunchedEffect(uiState.favoriteFeedbackTick) {
+        if (uiState.favoriteFeedbackAdded != null) {
+            delay(RESIZE_BADGE_DURATION_MS)
+            viewModel.dismissFavoriteFeedback()
+        }
+    }
+
     // Botón Atrás: guarda progreso (si VOD) y regresa limpiamente a Home / canal en vivo
     BackHandler {
         saveAndExit()
@@ -1449,6 +1499,14 @@ private fun PlayerSessionScreen(
                     .padding(top = 84.dp),
             )
 
+            // Confirmación temporal al añadir/quitar favorito desde el HUD
+            FavoriteFeedbackBadge(
+                added = uiState.favoriteFeedbackAdded,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (resizeFeedbackMode != null) 136.dp else 84.dp),
+            )
+
             // Píldora breve mientras se intenta un decodificador de video alternativo sin perder el buffer
             AnimatedVisibility(
                 visible = isTryingFallbackDecoder && uiState.errorMessage == null,
@@ -1529,6 +1587,14 @@ private fun PlayerSessionScreen(
             },
             onNextChannel = if (uiState.isLiveChannel) {
                 { performZap(next = true) }
+            } else {
+                null
+            },
+            onToggleFavorite = if (uiState.canToggleFavorite) {
+                {
+                    viewModel.toggleFavorite()
+                    interactionTick++
+                }
             } else {
                 null
             },
@@ -1735,7 +1801,15 @@ private fun rememberPlayerViewModel(
     subtitle: String?,
     liveChannelId: Long?,
     progressKey: String?,
+    contentMediaType: CatalogMediaType?,
+    stremioContentId: String?,
+    contentTitle: String?,
+    posterUrl: String?,
+    season: Int?,
+    episode: Int?,
+    episodeTitle: String?,
     settingsRepository: SettingsRepository,
+    liveZapChannelIds: List<Long> = emptyList(),
 ): PlayerViewModel {
     val appContext = LocalContext.current.applicationContext
     val factory = remember(appContext, settingsRepository, attemptId) {
@@ -1757,9 +1831,17 @@ private fun rememberPlayerViewModel(
             settingsRepository = settingsRepository,
             liveTvRepository = liveTvRepository,
             initialLiveChannelId = liveChannelId,
+            initialLiveZapChannelIds = liveZapChannelIds,
             initialProgressKey = progressKey,
             initialSubtitle = subtitle,
             initialAttemptId = attemptId,
+            initialContentMediaType = contentMediaType,
+            initialStremioContentId = stremioContentId,
+            initialContentTitle = contentTitle,
+            initialPosterUrl = posterUrl,
+            initialSeason = season,
+            initialEpisode = episode,
+            initialEpisodeTitle = episodeTitle,
             persistenceScope = cineTvApp?.applicationScope,
         )
     }

@@ -41,4 +41,50 @@ interface FavoriteDao {
         streamUrl: String,
         userId: String = DEFAULT_USER_ID,
     ): Boolean
+
+    @Query(
+        """
+        SELECT * FROM favorites
+        WHERE userId = :userId AND mediaType = :mediaType
+        ORDER BY id DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeFavoritesByUserAndType(
+        userId: String = DEFAULT_USER_ID,
+        mediaType: String,
+        limit: Int = DEFAULT_FAVORITES_LIMIT,
+    ): Flow<List<Favorite>>
+
+    @Query(
+        """
+        SELECT * FROM favorites
+        WHERE userId = :userId AND mediaType = 'LIVE_TV' AND iptvListId = :listId
+        ORDER BY id DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeChannelFavoritesByList(
+        userId: String = DEFAULT_USER_ID,
+        listId: Long,
+        limit: Int = DEFAULT_CHANNEL_FAVORITES_LIMIT,
+    ): Flow<List<Favorite>>
+
+    @Query(
+        """
+        UPDATE favorites
+        SET posterUrl = :posterUrl
+        WHERE streamUrl = :streamUrl AND userId = :userId
+        """,
+    )
+    suspend fun updatePosterUrl(
+        streamUrl: String,
+        posterUrl: String,
+        userId: String = DEFAULT_USER_ID,
+    )
+
+    companion object {
+        const val DEFAULT_FAVORITES_LIMIT = 100
+        const val DEFAULT_CHANNEL_FAVORITES_LIMIT = 200
+    }
 }

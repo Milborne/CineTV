@@ -143,10 +143,12 @@ class MediaDetailViewModel(
     fun onToggleFavorite() {
         viewModelScope.launch {
             val title = localState.value.detail?.name ?: initialItem.name
+            val posterUrl = localState.value.detail?.posterUrl ?: initialItem.posterUrl
             val added = mediaRepository.toggleCatalogFavorite(
                 favoriteKey = favoriteKey,
                 title = title,
                 mediaType = initialItem.type.roomMediaType,
+                posterUrl = posterUrl,
             )
             emitFeedback(
                 if (added) DetailFeedbackKind.FAVORITE_ADDED else DetailFeedbackKind.FAVORITE_REMOVED,

@@ -89,7 +89,14 @@ class SettingsViewModel(
             lists = iptvLists,
             defaultListId = settings.defaultIptvListId,
         )
-        val hiddenCount = defaultList?.let { settings.hiddenCategoriesFor(it.id).size } ?: 0
+        val hiddenCount = defaultList?.let { list ->
+            val rawHidden = settings.hiddenCategoriesFor(list.id)
+            if (settings.groupByFirstCategory) {
+                LiveTvSettingsPolicy.mapHiddenCategoriesToPrimaryKeys(rawHidden).size
+            } else {
+                rawHidden.size
+            }
+        } ?: 0
         SettingsUiState(
             settings = settings,
             appVersion = appVersion,
@@ -227,6 +234,12 @@ class SettingsViewModel(
     fun setIptvAutoUpdateInterval(interval: IptvAutoUpdateInterval) {
         viewModelScope.launch(ioDispatcher) {
             settingsRepository.setIptvAutoUpdateInterval(interval)
+        }
+    }
+
+    fun setGroupByFirstCategory(enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            settingsRepository.setGroupByFirstCategory(enabled)
         }
     }
 

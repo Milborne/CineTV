@@ -232,7 +232,7 @@ fun HiddenCategoriesScreen(
 
                             itemsIndexed(
                                 items = uiState.categories,
-                                key = { _, item -> item.groupTitle },
+                                key = { _, item -> item.categoryKey },
                             ) { index, item ->
                                 val countText = if (item.channelCount == 1) {
                                     stringResource(R.string.livetv_channels_count_one)
@@ -258,7 +258,7 @@ fun HiddenCategoriesScreen(
                                         subtitle = subtitle,
                                         checked = item.isVisible,
                                         onCheckedChange = { visible ->
-                                            viewModel.setCategoryVisible(item.groupTitle, visible)
+                                            viewModel.setCategoryVisible(item.categoryKey, visible)
                                         },
                                         testTag = "hidden_category_row_$index",
                                         focusRequester = if (index == 0) firstCategoryFocusRequester else null,

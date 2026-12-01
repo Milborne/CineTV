@@ -27,6 +27,7 @@ data class HiddenCategoryItem(
     val groupTitle: String,
     val channelCount: Int,
     val isVisible: Boolean,
+    val categoryKey: String = groupTitle,
 )
 
 @Immutable
@@ -80,14 +81,21 @@ class HiddenCategoriesViewModel(
     }.distinctUntilChanged()
 
     // Consulta únicamente nombres de categorías y conteo de canales (nunca todos los canales).
-    private val categoriesFlow = defaultListFlow
-        .map { it?.id }
+    private val categoriesFlow = combine(
+        defaultListFlow.map { it?.id }.distinctUntilChanged(),
+        settingsFlow.map { it.groupByFirstCategory }.distinctUntilChanged(),
+    ) { listId, groupByFirst ->
+        listId to groupByFirst
+    }
         .distinctUntilChanged()
-        .flatMapLatest { listId ->
+        .flatMapLatest { (listId, groupByFirst) ->
             if (listId == null) {
                 flowOf(emptyList())
             } else {
-                liveTvRepository.observeCategories(listId)
+                liveTvRepository.observeCategories(
+                    listId = listId,
+                    groupByFirstCategory = groupByFirst,
+                )
             }
         }
 
@@ -106,7 +114,12 @@ class HiddenCategoriesViewModel(
             HiddenCategoryItem(
                 groupTitle = cat.groupTitle,
                 channelCount = cat.channelCount,
-                isVisible = cat.groupTitle !in hiddenSet,
+                isVisible = !LiveTvSettingsPolicy.isCategoryHidden(
+                    category = cat,
+                    hiddenCategories = hiddenSet,
+                    groupByFirstCategory = settings.groupByFirstCategory,
+                ),
+                categoryKey = cat.categoryKey,
             )
         }
         HiddenCategoriesUiState(
@@ -122,11 +135,13 @@ class HiddenCategoriesViewModel(
 
     fun setCategoryVisible(groupTitle: String, visible: Boolean) {
         val listId = uiState.value.defaultList?.id ?: return
+        val groupByFirst = settingsFlow.value.groupByFirstCategory
         viewModelScope.launch(ioDispatcher) {
             settingsRepository.setCategoryHidden(
                 listId = listId,
                 categoryName = groupTitle,
                 hidden = !visible,
+                groupByFirstCategory = groupByFirst,
             )
         }
     }

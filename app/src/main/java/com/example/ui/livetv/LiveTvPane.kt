@@ -1,6 +1,7 @@
 package com.example.ui.livetv
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,9 +13,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +59,7 @@ import com.example.R
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.Channel
 import com.example.data.repository.LiveTvRepository
+import com.example.data.repository.MediaRepository
 import com.example.data.settings.LiveTvSettingsPolicy
 import com.example.data.settings.SettingsRepository
 import com.example.ui.theme.LocalCineTvColors
@@ -68,6 +74,7 @@ fun LiveTvPane(
     onFocusStateChanged: (Boolean) -> Unit,
     onOpenIptvSettings: () -> Unit,
     onPlayChannel: (Channel) -> Unit,
+    onPlayChannelWithContext: ((Channel, List<Long>) -> Unit)? = null,
     returnFocusToChannelId: Long? = null,
     onChannelFocusRestored: () -> Unit = {},
     viewModel: LiveTvViewModel = rememberLiveTvViewModel(),
@@ -75,15 +82,24 @@ fun LiveTvPane(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val extendedColors = LocalCineTvColors.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
+    val searchFocusRequester = remember { FocusRequester() }
+    val searchInputFocusRequester = remember { FocusRequester() }
+    val emptySearchClearFocusRequester = remember { FocusRequester() }
     val refreshFocusRequester = remember { FocusRequester() }
     val loadActionFocusRequester = remember { FocusRequester() }
+    val focusedFavoriteFocusRequester = remember { FocusRequester() }
     val categoriesListState = rememberLazyListState()
     val channelsListState = rememberLazyListState()
 
+    val displayedCategories = uiState.displayedCategories
+
     // Requesters por categoría y por canal para navegación D-Pad predecible ◀ ▶ y retorno del reproductor
-    val categoryFocusRequesters = remember(uiState.categories) {
-        uiState.categories.associate { it.groupTitle to FocusRequester() }
+    val categoryFocusRequesters = remember(displayedCategories) {
+        displayedCategories.associate { it.categoryKey to FocusRequester() }
     }
     val channelFocusRequesters = remember(uiState.channels) {
         uiState.channels.associate { it.id to FocusRequester() }
@@ -91,7 +107,86 @@ fun LiveTvPane(
 
     var isSwitchListDialogOpen by remember { mutableStateOf(false) }
     var restoreToolbarFocusAfterDialog by remember { mutableStateOf(false) }
-    var lastFocusedChannelId by remember(uiState.selectedCategory) { mutableStateOf<Long?>(null) }
+    var restoreSearchEntryFocusAfterClose by remember { mutableStateOf(false) }
+    var isKeyboardExpectedOpen by remember { mutableStateOf(false) }
+    var previousImeVisible by remember { mutableStateOf(false) }
+    var lastFocusedChannelId by remember(uiState.selectedCategory, uiState.activeSearchQuery) {
+        mutableStateOf<Long?>(null)
+    }
+
+    val playChannelAction: (Channel) -> Unit = { channel ->
+        lastFocusedChannelId = channel.id
+        keyboardController?.hide()
+        isKeyboardExpectedOpen = false
+        if (onPlayChannelWithContext != null) {
+            val zapIds = if (uiState.isSearchActive) {
+                uiState.channels.map { it.id }
+            } else {
+                emptyList()
+            }
+            onPlayChannelWithContext(channel, zapIds)
+        } else {
+            onPlayChannel(channel)
+        }
+    }
+
+    // Sincronizar cierre real del teclado en pantalla si el usuario lo oculta con otro control
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible) {
+            isKeyboardExpectedOpen = true
+        } else if (previousImeVisible) {
+            isKeyboardExpectedOpen = false
+        }
+        previousImeVisible = isImeVisible
+    }
+
+    // Solicitud única de foco + apertura de teclado cuando el usuario pulsa OK en la entrada de búsqueda
+    LaunchedEffect(uiState.pendingFocusSearchInput, uiState.isSearchOpen) {
+        if (uiState.isSearchOpen && uiState.pendingFocusSearchInput) {
+            withFrameNanos { }
+            runCatching { searchInputFocusRequester.requestFocus() }
+            keyboardController?.show()
+            isKeyboardExpectedOpen = true
+            viewModel.consumeSearchInputFocusRequest()
+        }
+    }
+
+    // Al cerrar el buscador, devolver el foco a la entrada de búsqueda de forma predecible
+    LaunchedEffect(uiState.isSearchOpen) {
+        if (!uiState.isSearchOpen) {
+            isKeyboardExpectedOpen = false
+            if (restoreSearchEntryFocusAfterClose) {
+                restoreSearchEntryFocusAfterClose = false
+                withFrameNanos { }
+                runCatching { searchFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Atrás en 3 pasos para que el teclado nunca atrape el foco D-Pad:
+    // 1. Cierra el teclado en pantalla (manteniendo el foco en el campo)
+    // 2. Borra el texto y resultados
+    // 3. Sale de la búsqueda devolviendo el foco a la entrada de búsqueda
+    BackHandler(enabled = uiState.isSearchOpen && !isSwitchListDialogOpen) {
+        val keyboardOpen = isImeVisible || isKeyboardExpectedOpen
+        when {
+            keyboardOpen -> {
+                keyboardController?.hide()
+                isKeyboardExpectedOpen = false
+                runCatching { searchInputFocusRequester.requestFocus() }
+            }
+
+            uiState.searchInputText.isNotEmpty() || uiState.isSearchActive -> {
+                viewModel.clearSearchQuery(requestInputFocus = false)
+                runCatching { searchInputFocusRequester.requestFocus() }
+            }
+
+            else -> {
+                restoreSearchEntryFocusAfterClose = true
+                viewModel.closeSearch()
+            }
+        }
+    }
 
     // Auto-ocultar banner breve de confirmación ("Lista actualizada", "Carga cancelada")
     LaunchedEffect(uiState.feedbackTick) {
@@ -116,19 +211,19 @@ fun LiveTvPane(
         }
     }
 
-    // Al volver del reproductor con Atrás, restaurar la categoría y el foco en el canal que se estaba reproduciendo.
+    // Al volver del reproductor con Atrás, restaurar la categoría (o búsqueda activa) y el foco en el canal.
     LaunchedEffect(returnFocusToChannelId) {
         if (returnFocusToChannelId != null) {
             viewModel.ensureChannelVisible(returnFocusToChannelId)
         }
     }
 
-    LaunchedEffect(returnFocusToChannelId, uiState.channels, uiState.categories) {
+    LaunchedEffect(returnFocusToChannelId, uiState.channels, displayedCategories) {
         val targetId = returnFocusToChannelId ?: return@LaunchedEffect
         val channelIndex = uiState.channels.indexOfFirst { it.id == targetId }
         if (channelIndex >= 0) {
-            val categoryIndex = uiState.categories.indexOfFirst {
-                it.groupTitle == uiState.selectedCategory
+            val categoryIndex = displayedCategories.indexOfFirst {
+                it.categoryKey == uiState.selectedCategory
             }
             if (categoryIndex >= 0) {
                 categoriesListState.scrollToItem(categoryIndex)
@@ -184,12 +279,24 @@ fun LiveTvPane(
                 } else {
                     stringResource(R.string.livetv_last_updated_never)
                 }
+                val canSearchChannels = uiState.hasChannels && !uiState.allCategoriesHidden
+                val isSingleRowToolbar = availableWidth >= 820.dp
                 val firstCategoryRequester = uiState.selectedCategory?.let { categoryFocusRequesters[it] }
-                    ?: uiState.categories.firstOrNull()?.let { categoryFocusRequesters[it.groupTitle] }
+                    ?: displayedCategories.firstOrNull()?.let { categoryFocusRequesters[it.categoryKey] }
+                val firstChannelRequester = uiState.channels.firstOrNull()?.let { channelFocusRequesters[it.id] }
                 val toolbarDownRequester = when {
+                    uiState.isSearchOpen -> searchInputFocusRequester
+                    isTwoPaneLayout && canSearchChannels -> searchFocusRequester
                     firstCategoryRequester != null -> firstCategoryRequester
                     !uiState.hasChannels || uiState.allCategoriesHidden -> loadActionFocusRequester
                     else -> FocusRequester.Default
+                }
+                val currentCategoryDisplayForChip = if (
+                    uiState.selectedCategory == LiveTvViewModel.FAVORITES_CATEGORY_KEY
+                ) {
+                    stringResource(R.string.livetv_category_favorites)
+                } else {
+                    uiState.selectedCategoryDisplay
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -201,6 +308,7 @@ fun LiveTvPane(
                             activeListName = activeList.name,
                             lastUpdatedText = lastUpdatedText,
                             isWideLayout = isTwoPaneLayout,
+                            isSingleRowToolbar = isSingleRowToolbar,
                             isRefreshing = uiState.isRefreshing,
                             switchListFocusRequester = contentFocusRequester,
                             refreshFocusRequester = refreshFocusRequester,
@@ -213,6 +321,12 @@ fun LiveTvPane(
                             onRefreshClick = { viewModel.refreshActiveList() },
                             onCancelRefreshClick = { viewModel.cancelRefresh() },
                             onFocusStateChanged = onFocusStateChanged,
+                            // En pantallas estrechas el icono de búsqueda vive en la barra superior;
+                            // en pantallas anchas vive al principio del panel de categorías.
+                            canSearch = canSearchChannels && !isTwoPaneLayout,
+                            activeSearchQuery = null,
+                            searchFocusRequester = searchFocusRequester,
+                            onSearchClick = { viewModel.openSearch() },
                         )
 
                         if (uiState.isRefreshing) {
@@ -272,9 +386,10 @@ fun LiveTvPane(
                                 categoryFocusRequesters[it]
                             } ?: firstCategoryRequester
 
-                            val preferredChannelRequester = lastFocusedChannelId?.let { id ->
-                                channelFocusRequesters[id]
-                            } ?: uiState.channels.firstOrNull()?.let { ch ->
+                            val focusedChannel = uiState.channels.firstOrNull { it.id == lastFocusedChannelId }
+                                ?: uiState.channels.firstOrNull()
+
+                            val preferredChannelRequester = focusedChannel?.let { ch ->
                                 channelFocusRequesters[ch.id]
                             }
 
@@ -284,7 +399,7 @@ fun LiveTvPane(
                                     .fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                // Panel izquierdo: categorías con conteo de canales (ancho proporcional al espacio útil en dp)
+                                // Panel izquierdo: entrada de búsqueda + categorías con conteo de canales
                                 val categoriesPaneWidth = (availableWidth * 0.28f).coerceIn(190.dp, 280.dp)
                                 Column(
                                     modifier = Modifier
@@ -297,6 +412,23 @@ fun LiveTvPane(
                                         .testTag("livetv_categories_pane"),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    LiveTvCategoriesSearchEntry(
+                                        isSearchOpen = uiState.isSearchOpen,
+                                        activeQuery = uiState.activeSearchQuery,
+                                        focusRequester = searchFocusRequester,
+                                        upRequester = contentFocusRequester,
+                                        downRequester = displayedCategories.firstOrNull()?.let {
+                                            categoryFocusRequesters[it.categoryKey]
+                                        },
+                                        rightRequester = if (uiState.isSearchOpen) {
+                                            searchInputFocusRequester
+                                        } else {
+                                            preferredChannelRequester
+                                        },
+                                        onClick = { viewModel.openSearch() },
+                                        onFocusStateChanged = onFocusStateChanged,
+                                    )
+
                                     Text(
                                         text = "${stringResource(R.string.livetv_categories_header)} (${uiState.categories.size})",
                                         style = MaterialTheme.typography.labelLarge,
@@ -314,31 +446,52 @@ fun LiveTvPane(
                                         contentPadding = PaddingValues(bottom = 12.dp),
                                     ) {
                                         itemsIndexed(
-                                            items = uiState.categories,
-                                            key = { _, category -> category.groupTitle },
+                                            items = displayedCategories,
+                                            key = { _, category -> category.categoryKey },
                                         ) { index, category ->
-                                            val requester = categoryFocusRequesters.getValue(category.groupTitle)
+                                            val isFavoritesCat = category.categoryKey == LiveTvViewModel.FAVORITES_CATEGORY_KEY
+                                            val requester = categoryFocusRequesters.getValue(category.categoryKey)
                                             CategoryRowItem(
                                                 category = category,
-                                                isSelected = category.groupTitle == uiState.selectedCategory,
+                                                isSelected = !uiState.isSearchActive &&
+                                                    category.categoryKey == uiState.selectedCategory,
                                                 focusRequester = requester,
-                                                upRequester = if (index == 0) contentFocusRequester else null,
-                                                rightRequester = preferredChannelRequester,
+                                                upRequester = if (index == 0) {
+                                                    searchFocusRequester
+                                                } else {
+                                                    null
+                                                },
+                                                rightRequester = if (uiState.isSearchOpen) {
+                                                    firstChannelRequester ?: searchInputFocusRequester
+                                                } else {
+                                                    preferredChannelRequester
+                                                },
                                                 onFocused = {
                                                     onFocusStateChanged(true)
-                                                    viewModel.selectCategory(category.groupTitle)
+                                                    if (!uiState.isSearchOpen) {
+                                                        viewModel.selectCategory(category.categoryKey)
+                                                    }
                                                 },
                                                 onClick = {
-                                                    viewModel.selectCategory(category.groupTitle)
+                                                    keyboardController?.hide()
+                                                    isKeyboardExpectedOpen = false
+                                                    viewModel.selectCategory(category.categoryKey)
                                                     runCatching { preferredChannelRequester?.requestFocus() }
                                                 },
-                                                modifier = Modifier.testTag("livetv_category_$index"),
+                                                isFavoritesCategory = isFavoritesCat,
+                                                modifier = Modifier.testTag(
+                                                    if (isFavoritesCat) {
+                                                        "livetv_category_favorites"
+                                                    } else {
+                                                        "livetv_category_$index"
+                                                    },
+                                                ),
                                             )
                                         }
                                     }
                                 }
 
-                                // Panel derecho: canales de la categoría enfocada/seleccionada
+                                // Panel derecho: buscador en línea (si abierto) + barra de canal enfocado + canales
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -350,6 +503,58 @@ fun LiveTvPane(
                                         .testTag("livetv_channels_pane"),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    if (uiState.isSearchOpen) {
+                                        LiveTvInlineSearchBar(
+                                            queryText = uiState.searchInputText,
+                                            onQueryTextChanged = { viewModel.onSearchInputChanged(it) },
+                                            onSubmitQuery = { viewModel.submitSearch(uiState.searchInputText) },
+                                            onClearText = {
+                                                viewModel.clearSearchQuery(requestInputFocus = false)
+                                                runCatching { searchInputFocusRequester.requestFocus() }
+                                            },
+                                            onCloseSearch = {
+                                                keyboardController?.hide()
+                                                isKeyboardExpectedOpen = false
+                                                restoreSearchEntryFocusAfterClose = true
+                                                viewModel.closeSearch()
+                                            },
+                                            onRequestShowKeyboard = {
+                                                keyboardController?.show()
+                                                isKeyboardExpectedOpen = true
+                                            },
+                                            onMoveFocusDownToResults = {
+                                                keyboardController?.hide()
+                                                isKeyboardExpectedOpen = false
+                                                val target = firstChannelRequester ?: emptySearchClearFocusRequester
+                                                runCatching { target.requestFocus() }
+                                            },
+                                            canScopeToCurrentCategory = uiState.canScopeToCurrentCategory,
+                                            onlyCurrentCategory = uiState.searchOnlyCurrentCategory,
+                                            currentCategoryDisplayName = currentCategoryDisplayForChip,
+                                            onToggleOnlyCurrentCategory = {
+                                                viewModel.toggleSearchOnlyCurrentCategory()
+                                            },
+                                            inputFocusRequester = searchInputFocusRequester,
+                                            upFocusRequester = refreshFocusRequester,
+                                            leftFocusRequester = searchFocusRequester,
+                                            downFocusRequester = firstChannelRequester ?: emptySearchClearFocusRequester,
+                                            onFocusStateChanged = onFocusStateChanged,
+                                        )
+                                    }
+
+                                    val selectedCategoryDisplay = when {
+                                        uiState.isSearchActive -> stringResource(
+                                            R.string.livetv_search_results_header,
+                                            uiState.activeSearchQuery.orEmpty(),
+                                        )
+
+                                        uiState.isFavoritesCategorySelected -> stringResource(
+                                            R.string.livetv_category_favorites,
+                                        )
+
+                                        else -> uiState.selectedCategoryDisplay
+                                            ?: stringResource(R.string.livetv_channels_header)
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -358,13 +563,15 @@ fun LiveTvPane(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = uiState.selectedCategory ?: stringResource(R.string.livetv_channels_header),
+                                            text = selectedCategoryDisplay,
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("livetv_channels_header"),
                                         )
                                         Text(
                                             text = if (uiState.channels.size == 1) {
@@ -377,46 +584,172 @@ fun LiveTvPane(
                                         )
                                     }
 
-                                    LazyColumn(
-                                        state = channelsListState,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .testTag("livetv_channels_list"),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        contentPadding = PaddingValues(bottom = 16.dp),
-                                    ) {
-                                        itemsIndexed(
-                                            items = uiState.channels,
-                                            key = { _, channel -> channel.id },
-                                        ) { index, channel ->
-                                            val requester = channelFocusRequesters.getValue(channel.id)
-                                            ChannelRowItem(
-                                                channel = channel,
-                                                numberInCategory = index + 1,
-                                                focusRequester = requester,
-                                                leftRequester = selectedCategoryRequester,
-                                                upRequester = if (index == 0) refreshFocusRequester else null,
-                                                onFocused = {
-                                                    onFocusStateChanged(true)
-                                                    lastFocusedChannelId = channel.id
+                                    if (focusedChannel != null) {
+                                        LiveTvFocusedChannelBar(
+                                            channel = focusedChannel,
+                                            isFavorite = uiState.isChannelFavorite(focusedChannel),
+                                            favoriteButtonFocusRequester = focusedFavoriteFocusRequester,
+                                            leftRequester = preferredChannelRequester ?: selectedCategoryRequester,
+                                            downRequester = preferredChannelRequester,
+                                            upRequester = if (uiState.isSearchOpen) {
+                                                searchInputFocusRequester
+                                            } else {
+                                                refreshFocusRequester
+                                            },
+                                            onToggleFavorite = { viewModel.toggleChannelFavorite(focusedChannel) },
+                                            onFocusStateChanged = onFocusStateChanged,
+                                            categoryDisplay = focusedChannel.displayCategory(uiState.groupByFirstCategory),
+                                            listNameBadge = if (uiState.showListNameBadge) {
+                                                uiState.listNamesById[focusedChannel.listId]
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
+
+                                    val showCategorySubtitle = uiState.isSearchActive ||
+                                        uiState.isFavoritesCategorySelected
+
+                                    when {
+                                        uiState.isSearchActive && uiState.channels.isEmpty() -> {
+                                            LiveTvSearchEmptyPane(
+                                                query = uiState.activeSearchQuery.orEmpty(),
+                                                actionFocusRequester = emptySearchClearFocusRequester,
+                                                upFocusRequester = searchInputFocusRequester,
+                                                leftFocusRequester = selectedCategoryRequester,
+                                                onClearSearch = {
+                                                    viewModel.clearSearchQuery(requestInputFocus = false)
+                                                    runCatching { searchInputFocusRequester.requestFocus() }
                                                 },
-                                                onClick = {
-                                                    lastFocusedChannelId = channel.id
-                                                    onPlayChannel(channel)
-                                                },
+                                                onFocusStateChanged = onFocusStateChanged,
+                                                modifier = Modifier.weight(1f),
                                             )
+                                        }
+
+                                        uiState.isFavoritesCategorySelected && uiState.channels.isEmpty() -> {
+                                            LiveTvFavoritesEmptyPane(modifier = Modifier.weight(1f))
+                                        }
+
+                                        else -> {
+                                            LazyColumn(
+                                                state = channelsListState,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .testTag("livetv_channels_list"),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                contentPadding = PaddingValues(bottom = 16.dp),
+                                            ) {
+                                                itemsIndexed(
+                                                    items = uiState.channels,
+                                                    key = { _, channel -> channel.id },
+                                                ) { index, channel ->
+                                                    val requester = channelFocusRequesters.getValue(channel.id)
+                                                    ChannelRowItem(
+                                                        channel = channel,
+                                                        numberInCategory = index + 1,
+                                                        focusRequester = requester,
+                                                        leftRequester = selectedCategoryRequester,
+                                                        rightRequester = focusedFavoriteFocusRequester,
+                                                        upRequester = if (index == 0) {
+                                                            if (uiState.isSearchOpen) {
+                                                                searchInputFocusRequester
+                                                            } else {
+                                                                focusedFavoriteFocusRequester
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
+                                                        isFavorite = uiState.isChannelFavorite(channel),
+                                                        showCategorySubtitle = showCategorySubtitle,
+                                                        categoryBadgeText = channel.displayCategory(
+                                                            uiState.groupByFirstCategory,
+                                                        ),
+                                                        listNameBadge = if (uiState.showListNameBadge) {
+                                                            uiState.listNamesById[channel.listId]
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onFocused = {
+                                                            onFocusStateChanged(true)
+                                                            lastFocusedChannelId = channel.id
+                                                        },
+                                                        onClick = {
+                                                            playChannelAction(channel)
+                                                        },
+                                                        onToggleFavorite = {
+                                                            lastFocusedChannelId = channel.id
+                                                            viewModel.toggleChannelFavorite(channel)
+                                                        },
+                                                    )
+                                                }
+
+                                                if (uiState.isSearchActive && uiState.hasMoreSearchResults) {
+                                                    item(key = "livetv_search_load_more") {
+                                                        LiveTvLoadMoreResultsButton(
+                                                            onClick = { viewModel.loadMoreSearchResults() },
+                                                            leftRequester = selectedCategoryRequester,
+                                                            onFocusStateChanged = onFocusStateChanged,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         } else {
-                            // Diseño adaptable para teléfonos en vertical: franja horizontal de categorías + lista de canales
+                            // Diseño adaptable para teléfonos en vertical: franja horizontal de categorías + buscador + barra favorito + lista de canales
+                            val focusedChannel = uiState.channels.firstOrNull { it.id == lastFocusedChannelId }
+                                ?: uiState.channels.firstOrNull()
+                            val preferredChannelRequester = focusedChannel?.let { ch ->
+                                channelFocusRequesters[ch.id]
+                            }
+
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                if (uiState.isSearchOpen) {
+                                    LiveTvInlineSearchBar(
+                                        queryText = uiState.searchInputText,
+                                        onQueryTextChanged = { viewModel.onSearchInputChanged(it) },
+                                        onSubmitQuery = { viewModel.submitSearch(uiState.searchInputText) },
+                                        onClearText = {
+                                            viewModel.clearSearchQuery(requestInputFocus = false)
+                                            runCatching { searchInputFocusRequester.requestFocus() }
+                                        },
+                                        onCloseSearch = {
+                                            keyboardController?.hide()
+                                            isKeyboardExpectedOpen = false
+                                            restoreSearchEntryFocusAfterClose = true
+                                            viewModel.closeSearch()
+                                        },
+                                        onRequestShowKeyboard = {
+                                            keyboardController?.show()
+                                            isKeyboardExpectedOpen = true
+                                        },
+                                        onMoveFocusDownToResults = {
+                                            keyboardController?.hide()
+                                            isKeyboardExpectedOpen = false
+                                            val target = firstChannelRequester ?: emptySearchClearFocusRequester
+                                            runCatching { target.requestFocus() }
+                                        },
+                                        canScopeToCurrentCategory = uiState.canScopeToCurrentCategory,
+                                        onlyCurrentCategory = uiState.searchOnlyCurrentCategory,
+                                        currentCategoryDisplayName = currentCategoryDisplayForChip,
+                                        onToggleOnlyCurrentCategory = {
+                                            viewModel.toggleSearchOnlyCurrentCategory()
+                                        },
+                                        inputFocusRequester = searchInputFocusRequester,
+                                        upFocusRequester = searchFocusRequester,
+                                        leftFocusRequester = null,
+                                        downFocusRequester = firstChannelRequester ?: emptySearchClearFocusRequester,
+                                        onFocusStateChanged = onFocusStateChanged,
+                                    )
+                                }
+
                                 LazyRow(
                                     state = categoriesListState,
                                     modifier = Modifier
@@ -425,55 +758,175 @@ fun LiveTvPane(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     itemsIndexed(
-                                        items = uiState.categories,
-                                        key = { _, category -> category.groupTitle },
+                                        items = displayedCategories,
+                                        key = { _, category -> category.categoryKey },
                                     ) { index, category ->
-                                        val requester = categoryFocusRequesters.getValue(category.groupTitle)
+                                        val isFavoritesCat = category.categoryKey == LiveTvViewModel.FAVORITES_CATEGORY_KEY
+                                        val requester = categoryFocusRequesters.getValue(category.categoryKey)
                                         CategoryChipItem(
                                             category = category,
-                                            isSelected = category.groupTitle == uiState.selectedCategory,
+                                            isSelected = !uiState.isSearchActive &&
+                                                category.categoryKey == uiState.selectedCategory,
                                             focusRequester = requester,
                                             onFocused = {
                                                 onFocusStateChanged(true)
-                                                viewModel.selectCategory(category.groupTitle)
+                                                if (!uiState.isSearchOpen) {
+                                                    viewModel.selectCategory(category.categoryKey)
+                                                }
                                             },
                                             onClick = {
-                                                viewModel.selectCategory(category.groupTitle)
+                                                keyboardController?.hide()
+                                                isKeyboardExpectedOpen = false
+                                                viewModel.selectCategory(category.categoryKey)
                                             },
-                                            modifier = Modifier.testTag("livetv_category_$index"),
+                                            isFavoritesCategory = isFavoritesCat,
+                                            modifier = Modifier.testTag(
+                                                if (isFavoritesCat) {
+                                                    "livetv_category_favorites"
+                                                } else {
+                                                    "livetv_category_$index"
+                                                },
+                                            ),
                                         )
                                     }
                                 }
 
-                                LazyColumn(
-                                    state = channelsListState,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .testTag("livetv_channels_list"),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    contentPadding = PaddingValues(bottom = 16.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = uiState.channels,
-                                        key = { _, channel -> channel.id },
-                                    ) { index, channel ->
-                                        val requester = channelFocusRequesters.getValue(channel.id)
-                                        ChannelRowItem(
-                                            channel = channel,
-                                            numberInCategory = index + 1,
-                                            focusRequester = requester,
-                                            leftRequester = null,
-                                            upRequester = null,
-                                            onFocused = {
-                                                onFocusStateChanged(true)
-                                                lastFocusedChannelId = channel.id
-                                            },
-                                            onClick = {
-                                                lastFocusedChannelId = channel.id
-                                                onPlayChannel(channel)
-                                            },
+                                if (uiState.isSearchActive) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.livetv_search_results_header,
+                                                uiState.activeSearchQuery.orEmpty(),
+                                            ),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("livetv_channels_header"),
                                         )
+                                        Text(
+                                            text = if (uiState.channels.size == 1) {
+                                                stringResource(R.string.livetv_channels_count_one)
+                                            } else {
+                                                stringResource(R.string.livetv_channels_count_other, uiState.channels.size)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = extendedColors.mutedText,
+                                        )
+                                    }
+                                }
+
+                                if (focusedChannel != null) {
+                                    LiveTvFocusedChannelBar(
+                                        channel = focusedChannel,
+                                        isFavorite = uiState.isChannelFavorite(focusedChannel),
+                                        favoriteButtonFocusRequester = focusedFavoriteFocusRequester,
+                                        leftRequester = preferredChannelRequester,
+                                        downRequester = preferredChannelRequester,
+                                        upRequester = if (uiState.isSearchOpen) searchInputFocusRequester else null,
+                                        onToggleFavorite = { viewModel.toggleChannelFavorite(focusedChannel) },
+                                        onFocusStateChanged = onFocusStateChanged,
+                                        categoryDisplay = focusedChannel.displayCategory(uiState.groupByFirstCategory),
+                                        listNameBadge = if (uiState.showListNameBadge) {
+                                            uiState.listNamesById[focusedChannel.listId]
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+
+                                val showCategorySubtitle = uiState.isSearchActive ||
+                                    uiState.isFavoritesCategorySelected
+
+                                when {
+                                    uiState.isSearchActive && uiState.channels.isEmpty() -> {
+                                        LiveTvSearchEmptyPane(
+                                            query = uiState.activeSearchQuery.orEmpty(),
+                                            actionFocusRequester = emptySearchClearFocusRequester,
+                                            upFocusRequester = searchInputFocusRequester,
+                                            leftFocusRequester = null,
+                                            onClearSearch = {
+                                                viewModel.clearSearchQuery(requestInputFocus = false)
+                                                runCatching { searchInputFocusRequester.requestFocus() }
+                                            },
+                                            onFocusStateChanged = onFocusStateChanged,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+
+                                    uiState.isFavoritesCategorySelected && uiState.channels.isEmpty() -> {
+                                        LiveTvFavoritesEmptyPane(modifier = Modifier.weight(1f))
+                                    }
+
+                                    else -> {
+                                        LazyColumn(
+                                            state = channelsListState,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .testTag("livetv_channels_list"),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            contentPadding = PaddingValues(bottom = 16.dp),
+                                        ) {
+                                            itemsIndexed(
+                                                items = uiState.channels,
+                                                key = { _, channel -> channel.id },
+                                            ) { index, channel ->
+                                                val requester = channelFocusRequesters.getValue(channel.id)
+                                                ChannelRowItem(
+                                                    channel = channel,
+                                                    numberInCategory = index + 1,
+                                                    focusRequester = requester,
+                                                    leftRequester = null,
+                                                    rightRequester = focusedFavoriteFocusRequester,
+                                                    upRequester = if (index == 0 && uiState.isSearchOpen) {
+                                                        searchInputFocusRequester
+                                                    } else {
+                                                        null
+                                                    },
+                                                    isFavorite = uiState.isChannelFavorite(channel),
+                                                    showCategorySubtitle = showCategorySubtitle,
+                                                    categoryBadgeText = channel.displayCategory(
+                                                        uiState.groupByFirstCategory,
+                                                    ),
+                                                    listNameBadge = if (uiState.showListNameBadge) {
+                                                        uiState.listNamesById[channel.listId]
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onFocused = {
+                                                        onFocusStateChanged(true)
+                                                        lastFocusedChannelId = channel.id
+                                                    },
+                                                    onClick = {
+                                                        playChannelAction(channel)
+                                                    },
+                                                    onToggleFavorite = {
+                                                        lastFocusedChannelId = channel.id
+                                                        viewModel.toggleChannelFavorite(channel)
+                                                    },
+                                                )
+                                            }
+
+                                            if (uiState.isSearchActive && uiState.hasMoreSearchResults) {
+                                                item(key = "livetv_search_load_more") {
+                                                    LiveTvLoadMoreResultsButton(
+                                                        onClick = { viewModel.loadMoreSearchResults() },
+                                                        leftRequester = null,
+                                                        onFocusStateChanged = onFocusStateChanged,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -481,7 +934,7 @@ fun LiveTvPane(
 
                         if (isTwoPaneLayout && uiState.hasChannels) {
                             Text(
-                                text = stringResource(R.string.livetv_dpad_hint),
+                                text = stringResource(R.string.livetv_dpad_hint_with_fav),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = extendedColors.mutedText,
                                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -542,9 +995,11 @@ private fun rememberLiveTvViewModel(): LiveTvViewModel {
     val factory = remember(appContext) {
         val settingsRepository = resolveSettingsRepository(appContext)
         val repository = resolveLiveTvRepository(appContext, settingsRepository)
+        val mediaRepository = resolveMediaRepository(appContext)
         LiveTvViewModel.provideFactory(
             liveTvRepository = repository,
             settingsRepository = settingsRepository,
+            mediaRepository = mediaRepository,
         )
     }
     return viewModel(factory = factory)
@@ -569,5 +1024,17 @@ private fun resolveLiveTvRepository(
         iptvListDao = database.iptvListDao(),
         channelDao = database.channelDao(),
         settingsRepository = settingsRepository,
+    )
+}
+
+private fun resolveMediaRepository(appContext: Context): MediaRepository {
+    val cineTvApp = appContext as? CineTvApplication
+    if (cineTvApp != null) {
+        return cineTvApp.mediaRepository
+    }
+    val database = AppDatabase.getInstance(appContext)
+    return MediaRepository(
+        favoriteDao = database.favoriteDao(),
+        playbackProgressDao = database.playbackProgressDao(),
     )
 }

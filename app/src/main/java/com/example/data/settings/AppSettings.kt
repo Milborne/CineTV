@@ -222,6 +222,7 @@ data class AppSettings(
     val epgUrl: String = "",
     val listLastUpdatedMs: Map<Long, Long> = emptyMap(),
     val hiddenCategoriesByList: Map<Long, Set<String>> = emptyMap(),
+    val groupByFirstCategory: Boolean = true,
     val torrentMaxCacheSize: TorrentMaxCacheSize = TorrentMaxCacheSize.GB_1,
     val torrentDownloadLimit: TorrentDownloadLimit = TorrentDownloadLimit.UNLIMITED,
     val torrentUploadLimit: TorrentUploadLimit = TorrentUploadLimit.KBPS_100,

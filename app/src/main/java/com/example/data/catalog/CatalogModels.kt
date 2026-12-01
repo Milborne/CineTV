@@ -157,6 +157,7 @@ object CatalogFavoriteKey {
         streamUrl = buildKey(item.type, item.id),
         mediaType = item.type.roomMediaType,
         userId = userId,
+        posterUrl = item.posterUrl,
     )
 
     fun toFavorite(
@@ -167,5 +168,45 @@ object CatalogFavoriteKey {
         streamUrl = buildKey(detail.type, detail.id),
         mediaType = detail.type.roomMediaType,
         userId = userId,
+        posterUrl = detail.posterUrl,
     )
+}
+
+data class ParsedCatalogProgressKey(
+    val mediaType: CatalogMediaType,
+    val imdbId: String,
+    val season: Int? = null,
+    val episode: Int? = null,
+)
+
+/**
+ * Interpreta las claves estables de progreso guardadas en `PlaybackProgress.streamUrl`:
+ * - Películas: `cinemeta:movie:<imdbId>`
+ * - Episodios de series: `cinemeta:series:<imdbId>:<season>:<episode>`
+ */
+object CatalogProgressKey {
+    private const val PREFIX = "cinemeta:"
+
+    fun parse(rawKey: String?): ParsedCatalogProgressKey? {
+        val trimmed = rawKey?.trim() ?: return null
+        if (!trimmed.startsWith(PREFIX, ignoreCase = true)) return null
+        val parts = trimmed.substring(PREFIX.length).split(':')
+        if (parts.size < 2) return null
+        val type = CatalogMediaType.fromApiValue(parts[0]) ?: return null
+        val imdbId = parts[1].trim()
+        if (imdbId.isEmpty()) return null
+        return when (type) {
+            CatalogMediaType.MOVIE -> ParsedCatalogProgressKey(
+                mediaType = CatalogMediaType.MOVIE,
+                imdbId = imdbId,
+            )
+
+            CatalogMediaType.SERIES -> ParsedCatalogProgressKey(
+                mediaType = CatalogMediaType.SERIES,
+                imdbId = imdbId,
+                season = parts.getOrNull(2)?.toIntOrNull(),
+                episode = parts.getOrNull(3)?.toIntOrNull(),
+            )
+        }
+    }
 }

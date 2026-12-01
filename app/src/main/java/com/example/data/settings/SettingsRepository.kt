@@ -10,13 +10,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.iptv.ChannelCategoryNormalizer
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -287,18 +287,36 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setGroupByFirstCategory(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.IPTV_GROUP_BY_FIRST_CATEGORY] = enabled
+        }
+    }
+
     suspend fun setCategoryHidden(
         listId: Long,
         categoryName: String,
         hidden: Boolean,
+        groupByFirstCategory: Boolean = false,
     ) {
         val key = Keys.hiddenCategoriesKey(listId)
         dataStore.edit { prefs ->
             val current = prefs[key].orEmpty().toMutableSet()
             if (hidden) {
-                current.add(categoryName)
+                val storedKey = if (groupByFirstCategory) {
+                    ChannelCategoryNormalizer.toFirstCategoryKey(categoryName)
+                } else {
+                    categoryName
+                }
+                current.add(storedKey)
             } else {
                 current.remove(categoryName)
+                if (groupByFirstCategory) {
+                    val normalizedTarget = ChannelCategoryNormalizer.toFirstCategoryKey(categoryName)
+                    current.removeAll { existing ->
+                        ChannelCategoryNormalizer.toFirstCategoryKey(existing) == normalizedTarget
+                    }
+                }
             }
             if (current.isEmpty()) {
                 prefs.remove(key)
@@ -405,6 +423,7 @@ class SettingsRepository(
             epgUrl = this[Keys.EPG_URL].orEmpty(),
             listLastUpdatedMs = lastUpdatedMap.toMap(),
             hiddenCategoriesByList = hiddenMap.toMap(),
+            groupByFirstCategory = this[Keys.IPTV_GROUP_BY_FIRST_CATEGORY] ?: true,
             torrentMaxCacheSize = TorrentMaxCacheSize.fromStorage(this[Keys.TORRENT_MAX_CACHE_SIZE]),
             torrentDownloadLimit = TorrentDownloadLimit.fromStorage(this[Keys.TORRENT_DOWNLOAD_LIMIT]),
             torrentUploadLimit = TorrentUploadLimit.fromStorage(this[Keys.TORRENT_UPLOAD_LIMIT]),
@@ -434,6 +453,7 @@ class SettingsRepository(
         val LOW_MEMORY_MODE = booleanPreferencesKey("low_memory_mode")
         val DEFAULT_IPTV_LIST_ID = longPreferencesKey("default_iptv_list_id")
         val IPTV_AUTO_UPDATE_INTERVAL = stringPreferencesKey("iptv_auto_update_interval")
+        val IPTV_GROUP_BY_FIRST_CATEGORY = booleanPreferencesKey("iptv_group_by_first_category")
         val EPG_URL = stringPreferencesKey("epg_url")
         val TORRENT_MAX_CACHE_SIZE = stringPreferencesKey("torrent_max_cache_size")
         val TORRENT_DOWNLOAD_LIMIT = stringPreferencesKey("torrent_download_limit")

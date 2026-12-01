@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -239,6 +241,7 @@ fun TvPlayerControlsOverlay(
     autoFocusPlayPause: Boolean = true,
     onPreviousChannel: (() -> Unit)? = null,
     onNextChannel: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
     torrentTelemetryText: String? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -249,6 +252,8 @@ fun TvPlayerControlsOverlay(
     val prevChannelFocusRequester = remember { FocusRequester() }
     val nextChannelFocusRequester = remember { FocusRequester() }
     val aspectRatioFocusRequester = remember { FocusRequester() }
+    val favoriteFocusRequester = remember { FocusRequester() }
+    val showFavoriteButton = uiState.canToggleFavorite && onToggleFavorite != null
 
     val topScrim = remember {
         Brush.verticalGradient(
@@ -561,7 +566,7 @@ fun TvPlayerControlsOverlay(
                             primary = false,
                             focusRequester = audioSubtitlesFocusRequester,
                             leftRequester = aspectRatioFocusRequester,
-                            rightRequester = FocusRequester.Cancel,
+                            rightRequester = if (showFavoriteButton) favoriteFocusRequester else FocusRequester.Cancel,
                             upRequester = backFocusRequester,
                             downRequester = FocusRequester.Cancel,
                             onClick = {
@@ -570,6 +575,41 @@ fun TvPlayerControlsOverlay(
                             },
                             modifier = Modifier.testTag("player_audio_subtitles_button"),
                         )
+
+                        if (showFavoriteButton) {
+                            TvCircleIconButton(
+                                icon = if (uiState.isFavorite) {
+                                    Icons.Filled.Favorite
+                                } else {
+                                    Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = stringResource(
+                                    if (uiState.isFavorite) {
+                                        R.string.cd_player_favorite_remove
+                                    } else {
+                                        R.string.cd_player_favorite_add
+                                    },
+                                ),
+                                size = 54.dp,
+                                iconSize = 26.dp,
+                                primary = false,
+                                focusRequester = favoriteFocusRequester,
+                                leftRequester = audioSubtitlesFocusRequester,
+                                rightRequester = FocusRequester.Cancel,
+                                upRequester = backFocusRequester,
+                                downRequester = FocusRequester.Cancel,
+                                iconTintOverride = if (uiState.isFavorite) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    onUserInteraction()
+                                    onToggleFavorite?.invoke()
+                                },
+                                modifier = Modifier.testTag("player_favorite_button"),
+                            )
+                        }
                     } else {
                         TvCircleIconButton(
                             icon = Icons.Filled.Replay10,
@@ -659,7 +699,7 @@ fun TvPlayerControlsOverlay(
                             primary = false,
                             focusRequester = audioSubtitlesFocusRequester,
                             leftRequester = aspectRatioFocusRequester,
-                            rightRequester = FocusRequester.Cancel,
+                            rightRequester = if (showFavoriteButton) favoriteFocusRequester else FocusRequester.Cancel,
                             upRequester = backFocusRequester,
                             downRequester = FocusRequester.Cancel,
                             onClick = {
@@ -668,6 +708,41 @@ fun TvPlayerControlsOverlay(
                             },
                             modifier = Modifier.testTag("player_audio_subtitles_button"),
                         )
+
+                        if (showFavoriteButton) {
+                            TvCircleIconButton(
+                                icon = if (uiState.isFavorite) {
+                                    Icons.Filled.Favorite
+                                } else {
+                                    Icons.Outlined.FavoriteBorder
+                                },
+                                contentDescription = stringResource(
+                                    if (uiState.isFavorite) {
+                                        R.string.cd_player_favorite_remove
+                                    } else {
+                                        R.string.cd_player_favorite_add
+                                    },
+                                ),
+                                size = 54.dp,
+                                iconSize = 26.dp,
+                                primary = false,
+                                focusRequester = favoriteFocusRequester,
+                                leftRequester = audioSubtitlesFocusRequester,
+                                rightRequester = FocusRequester.Cancel,
+                                upRequester = backFocusRequester,
+                                downRequester = FocusRequester.Cancel,
+                                iconTintOverride = if (uiState.isFavorite) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    onUserInteraction()
+                                    onToggleFavorite?.invoke()
+                                },
+                                modifier = Modifier.testTag("player_favorite_button"),
+                            )
+                        }
                     }
                 }
 
@@ -942,6 +1017,51 @@ fun ResizeModeFeedbackBadge(
             )
             Text(
                 text = stringResource(R.string.player_resize_mode_indicator, modeName),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+fun FavoriteFeedbackBadge(
+    added: Boolean?,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    AnimatedVisibility(
+        visible = added != null,
+        enter = fadeIn(animationSpec = tween(110)),
+        exit = fadeOut(animationSpec = tween(220)),
+        modifier = modifier,
+    ) {
+        val isAdded = added ?: return@AnimatedVisibility
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .border(1.5.dp, extendedColors.focusRing, RoundedCornerShape(999.dp))
+                .padding(horizontal = 18.dp, vertical = 10.dp)
+                .testTag("player_favorite_feedback"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isAdded) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = stringResource(
+                    if (isAdded) {
+                        R.string.player_favorite_added_feedback
+                    } else {
+                        R.string.player_favorite_removed_feedback
+                    },
+                ),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
@@ -1311,6 +1431,7 @@ private fun TvCircleIconButton(
     upRequester: FocusRequester,
     downRequester: FocusRequester,
     onClick: () -> Unit,
+    iconTintOverride: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -1328,10 +1449,10 @@ private fun TvCircleIconButton(
         isHovered -> extendedColors.tabHoveredContainer
         else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
     }
-    val contentColor = if (primary) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurface
+    val contentColor = when {
+        primary -> MaterialTheme.colorScheme.onPrimary
+        iconTintOverride != null -> iconTintOverride
+        else -> MaterialTheme.colorScheme.onSurface
     }
     val borderColor = when {
         isFocused -> extendedColors.focusHalo

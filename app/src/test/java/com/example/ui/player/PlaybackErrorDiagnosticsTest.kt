@@ -385,14 +385,43 @@ class PlaybackErrorDiagnosticsTest {
                 override suspend fun deleteFavoriteByStreamUrl(streamUrl: String, userId: String) = Unit
                 override suspend fun getFavoritesByUser(userId: String): List<Favorite> = emptyList()
                 override fun observeFavoritesByUser(userId: String): Flow<List<Favorite>> = flowOf(emptyList())
+                override fun observeFavoritesByUserAndType(userId: String, mediaType: String, limit: Int): Flow<List<Favorite>> = flowOf(emptyList())
+                override fun observeChannelFavoritesByList(userId: String, listId: Long, limit: Int): Flow<List<Favorite>> = flowOf(emptyList())
                 override fun observeIsFavorite(streamUrl: String, userId: String): Flow<Boolean> = flowOf(false)
                 override suspend fun isFavorite(streamUrl: String, userId: String): Boolean = false
+                override suspend fun updatePosterUrl(streamUrl: String, posterUrl: String, userId: String) = Unit
             },
             playbackProgressDao = object : PlaybackProgressDao {
                 override suspend fun upsertProgress(progress: PlaybackProgress) = Unit
                 override suspend fun getProgressByStreamUrl(streamUrl: String): PlaybackProgress? = null
                 override fun observeProgressByUser(userId: String): Flow<List<PlaybackProgress>> = flowOf(emptyList())
+                override fun observeContinueWatching(
+                    userId: String,
+                    minAbsoluteFloorMs: Long,
+                    minPositionMs: Long,
+                    minPercent: Int,
+                    maxPercent: Int,
+                    limit: Int,
+                ): Flow<List<PlaybackProgress>> = flowOf(emptyList())
                 override suspend fun deleteProgressByStreamUrl(streamUrl: String) = Unit
+                override suspend fun deleteProgressForSeries(seriesId: String, seriesKeyPrefix: String, userId: String) = Unit
+                override suspend fun markAsWatched(
+                    streamUrl: String,
+                    watchedPositionMs: Long,
+                    watchedDurationMs: Long,
+                    lastUpdated: Long,
+                    userId: String,
+                ) = Unit
+                override suspend fun updateMetadata(
+                    streamUrl: String,
+                    title: String?,
+                    posterUrl: String?,
+                    mediaType: String?,
+                    seriesId: String?,
+                    season: Int?,
+                    episode: Int?,
+                    episodeTitle: String?,
+                ) = Unit
             },
         )
         val magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"

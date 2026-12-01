@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.iptv.ChannelCategoryNormalizer
+import com.example.data.iptv.CompactChannelDedupSet
 import com.example.data.local.dao.AddonDao
 import com.example.data.local.dao.ChannelDao
 import com.example.data.local.dao.FavoriteDao
@@ -25,7 +27,7 @@ import com.example.data.local.entity.PlaybackProgress
         IptvList::class,
         Channel::class,
     ],
-    version = 3,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -101,6 +103,138 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `favorites` ADD COLUMN `posterUrl` TEXT")
+                db.execSQL("ALTER TABLE `favorites` ADD COLUMN `iptvListId` INTEGER")
+                db.execSQL("ALTER TABLE `favorites` ADD COLUMN `channelNormalizedName` TEXT")
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_favorites_userId_mediaType`
+                    ON `favorites` (`userId`, `mediaType`)
+                    """.trimIndent(),
+                )
+
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `title` TEXT")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `posterUrl` TEXT")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `mediaType` TEXT")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `seriesId` TEXT")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `season` INTEGER")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `episode` INTEGER")
+                db.execSQL("ALTER TABLE `playback_progress` ADD COLUMN `episodeTitle` TEXT")
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_playback_progress_userId_lastUpdated`
+                    ON `playback_progress` (`userId`, `lastUpdated`)
+                    """.trimIndent(),
+                )
+
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_channels_listId_name`
+                    ON `channels` (`listId`, `name`)
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `channels` ADD COLUMN `primaryCategory` TEXT NOT NULL DEFAULT 'Sin categoría'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `channels` ADD COLUMN `primaryCategoryKey` TEXT NOT NULL DEFAULT 'sin categoria'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `channels` ADD COLUMN `normalizedName` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `channels` ADD COLUMN `normalizedGroupTitle` TEXT NOT NULL DEFAULT 'sin categoria'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `channels` ADD COLUMN `isDuplicate` INTEGER NOT NULL DEFAULT 0",
+                )
+
+                // Backfill incremental sin cargar todos los canales en memoria: ordena por lista y posición.
+                val updateStmt = db.compileStatement(
+                    """
+                    UPDATE `channels`
+                    SET `primaryCategory` = ?,
+                        `primaryCategoryKey` = ?,
+                        `normalizedName` = ?,
+                        `normalizedGroupTitle` = ?,
+                        `isDuplicate` = ?
+                    WHERE `id` = ?
+                    """.trimIndent(),
+                )
+                try {
+                    val canonicalNames = HashMap<String, String>(32)
+                    val dedupSet = CompactChannelDedupSet()
+                    var currentListId = Long.MIN_VALUE
+
+                    db.query(
+                        """
+                        SELECT `id`, `listId`, `name`, `groupTitle`, `streamUrl`
+                        FROM `channels`
+                        ORDER BY `listId` ASC, `position` ASC, `id` ASC
+                        """.trimIndent(),
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getLong(0)
+                            val listId = cursor.getLong(1)
+                            val name = cursor.getString(2).orEmpty()
+                            val groupTitle = cursor.getString(3).orEmpty()
+                            val streamUrl = cursor.getString(4).orEmpty()
+
+                            if (listId != currentListId) {
+                                currentListId = listId
+                                canonicalNames.clear()
+                                dedupSet.clear()
+                            }
+
+                            val rawFirst = ChannelCategoryNormalizer.extractFirstCategoryDisplay(groupTitle)
+                            val primaryKey = ChannelCategoryNormalizer.normalizeCategoryKey(rawFirst)
+                            val canonicalPrimary = canonicalNames.getOrPut(primaryKey) { rawFirst }
+                            val normName = ChannelCategoryNormalizer.normalizeForSearch(name)
+                            val normGroup = ChannelCategoryNormalizer.normalizeForSearch(groupTitle)
+                            val isDup = if (dedupSet.add(normName, streamUrl)) 0L else 1L
+
+                            updateStmt.clearBindings()
+                            updateStmt.bindString(1, canonicalPrimary)
+                            updateStmt.bindString(2, primaryKey)
+                            updateStmt.bindString(3, normName)
+                            updateStmt.bindString(4, normGroup)
+                            updateStmt.bindLong(5, isDup)
+                            updateStmt.bindLong(6, id)
+                            updateStmt.executeUpdateDelete()
+                        }
+                    }
+                } finally {
+                    updateStmt.close()
+                }
+
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_channels_listId_isDuplicate_primaryCategoryKey_position`
+                    ON `channels` (`listId`, `isDuplicate`, `primaryCategoryKey`, `position`)
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_channels_normalizedName`
+                    ON `channels` (`normalizedName`)
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_channels_primaryCategoryKey`
+                    ON `channels` (`primaryCategoryKey`)
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -120,7 +254,7 @@ abstract class AppDatabase : RoomDatabase() {
             )
                 // JournalMode.TRUNCATE avoids WAL/SHM extra shared memory buffers on 1 GB RAM TV sticks.
                 .setJournalMode(JournalMode.TRUNCATE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

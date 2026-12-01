@@ -9,6 +9,7 @@ import com.example.data.local.DEFAULT_USER_ID
     tableName = "playback_progress",
     indices = [
         Index(value = ["userId"]),
+        Index(value = ["userId", "lastUpdated"]),
     ],
 )
 data class PlaybackProgress(
@@ -18,4 +19,11 @@ data class PlaybackProgress(
     val durationMs: Long,
     val lastUpdated: Long,
     val userId: String = DEFAULT_USER_ID,
+    val title: String? = null,
+    val posterUrl: String? = null,
+    val mediaType: String? = null,
+    val seriesId: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
 )

@@ -1,10 +1,12 @@
 package com.example.ui.livetv
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -13,6 +15,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,11 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,9 +82,10 @@ import com.example.data.iptv.ChannelLogoCache
 import com.example.data.local.entity.Channel
 import com.example.data.local.entity.ChannelCategory
 import com.example.data.local.entity.IptvList
+import com.example.ui.favorites.onDpadLongPressOk
 import com.example.ui.theme.LocalCineTvColors
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun LiveTvToolbar(
     activeListName: String,
@@ -92,10 +100,18 @@ fun LiveTvToolbar(
     onRefreshClick: () -> Unit,
     onCancelRefreshClick: () -> Unit,
     onFocusStateChanged: (Boolean) -> Unit,
+    canSearch: Boolean = false,
+    activeSearchQuery: String? = null,
+    searchFocusRequester: FocusRequester = remember { FocusRequester() },
+    clearSearchFocusRequester: FocusRequester = remember { FocusRequester() },
+    onSearchClick: () -> Unit = {},
+    onClearSearchClick: () -> Unit = {},
+    isSingleRowToolbar: Boolean = isWideLayout,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
     val shape = RoundedCornerShape(12.dp)
+    val hasSearch = canSearch && !activeSearchQuery.isNullOrBlank()
 
     val listBadge: @Composable (Modifier) -> Unit = { badgeModifier ->
         Row(
@@ -156,45 +172,78 @@ fun LiveTvToolbar(
         }
     }
 
-    val actionsRow: @Composable () -> Unit = {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    val actionButtons: @Composable () -> Unit = {
+        if (canSearch) {
             LiveTvToolbarButton(
-                label = stringResource(R.string.livetv_switch_list_button),
-                icon = Icons.Filled.SwapHoriz,
-                primary = false,
-                contentDescription = stringResource(R.string.cd_livetv_switch_list),
-                focusRequester = switchListFocusRequester,
+                label = stringResource(R.string.livetv_search_button),
+                icon = Icons.Filled.Search,
+                primary = hasSearch,
+                contentDescription = stringResource(R.string.cd_livetv_search),
+                focusRequester = searchFocusRequester,
                 leftRequester = FocusRequester.Cancel,
-                rightRequester = refreshFocusRequester,
+                rightRequester = if (hasSearch) clearSearchFocusRequester else switchListFocusRequester,
                 upRequester = activeTabFocusRequester,
                 downRequester = downFocusRequester,
-                onClick = onSwitchListClick,
+                onClick = onSearchClick,
                 onFocusChanged = onFocusStateChanged,
-                modifier = Modifier.testTag("livetv_switch_list_button"),
+                modifier = Modifier.testTag("livetv_search_button"),
             )
 
-            LiveTvToolbarButton(
-                label = stringResource(
-                    if (isRefreshing) R.string.livetv_cancel_button else R.string.livetv_refresh_button,
-                ),
-                icon = if (isRefreshing) Icons.Filled.Close else Icons.Filled.Refresh,
-                primary = !isRefreshing,
-                contentDescription = stringResource(R.string.cd_livetv_refresh),
-                focusRequester = refreshFocusRequester,
-                leftRequester = switchListFocusRequester,
-                rightRequester = FocusRequester.Cancel,
-                upRequester = activeTabFocusRequester,
-                downRequester = downFocusRequester,
-                onClick = if (isRefreshing) onCancelRefreshClick else onRefreshClick,
-                onFocusChanged = onFocusStateChanged,
-                modifier = Modifier.testTag(
-                    if (isRefreshing) "livetv_cancel_refresh_button" else "livetv_refresh_button",
-                ),
-            )
+            if (hasSearch) {
+                LiveTvToolbarButton(
+                    label = stringResource(R.string.livetv_search_clear_button),
+                    icon = Icons.Filled.Close,
+                    primary = false,
+                    contentDescription = stringResource(R.string.cd_livetv_clear_search),
+                    focusRequester = clearSearchFocusRequester,
+                    leftRequester = searchFocusRequester,
+                    rightRequester = switchListFocusRequester,
+                    upRequester = activeTabFocusRequester,
+                    downRequester = downFocusRequester,
+                    onClick = onClearSearchClick,
+                    onFocusChanged = onFocusStateChanged,
+                    modifier = Modifier.testTag("livetv_clear_search_button"),
+                )
+            }
         }
+
+        LiveTvToolbarButton(
+            label = stringResource(R.string.livetv_switch_list_button),
+            icon = Icons.Filled.SwapHoriz,
+            primary = false,
+            contentDescription = stringResource(R.string.cd_livetv_switch_list),
+            focusRequester = switchListFocusRequester,
+            leftRequester = when {
+                hasSearch -> clearSearchFocusRequester
+                canSearch -> searchFocusRequester
+                else -> FocusRequester.Cancel
+            },
+            rightRequester = refreshFocusRequester,
+            upRequester = activeTabFocusRequester,
+            downRequester = downFocusRequester,
+            onClick = onSwitchListClick,
+            onFocusChanged = onFocusStateChanged,
+            modifier = Modifier.testTag("livetv_switch_list_button"),
+        )
+
+        LiveTvToolbarButton(
+            label = stringResource(
+                if (isRefreshing) R.string.livetv_cancel_button else R.string.livetv_refresh_button,
+            ),
+            icon = if (isRefreshing) Icons.Filled.Close else Icons.Filled.Refresh,
+            primary = !isRefreshing && !hasSearch,
+            contentDescription = stringResource(R.string.cd_livetv_refresh),
+            focusRequester = refreshFocusRequester,
+            leftRequester = switchListFocusRequester,
+            rightRequester = FocusRequester.Cancel,
+            upRequester = activeTabFocusRequester,
+            downRequester = downFocusRequester,
+            onClick = if (isRefreshing) onCancelRefreshClick else onRefreshClick,
+            onFocusChanged = onFocusStateChanged,
+            modifier = Modifier.testTag(
+                if (isRefreshing) "livetv_cancel_refresh_button" else "livetv_refresh_button",
+            ),
+        )
     }
 
     Box(
@@ -206,14 +255,19 @@ fun LiveTvToolbar(
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("livetv_toolbar"),
     ) {
-        if (isWideLayout) {
+        if (isSingleRowToolbar) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 listBadge(Modifier.weight(1f))
-                actionsRow()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actionButtons()
+                }
             }
         } else {
             Column(
@@ -221,7 +275,13 @@ fun LiveTvToolbar(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 listBadge(Modifier.fillMaxWidth())
-                actionsRow()
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actionButtons()
+                }
             }
         }
     }
@@ -547,6 +607,7 @@ fun CategoryRowItem(
     rightRequester: FocusRequester?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    isFavoritesCategory: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -554,6 +615,11 @@ fun CategoryRowItem(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
     val shape = RoundedCornerShape(10.dp)
+    val displayTitle = if (isFavoritesCategory) {
+        stringResource(R.string.livetv_category_favorites)
+    } else {
+        category.groupTitle
+    }
 
     val backgroundColor = when {
         isFocused -> extendedColors.tabFocusedContainer
@@ -615,8 +681,17 @@ fun CategoryRowItem(
             )
         }
 
+        if (isFavoritesCategory) {
+            Icon(
+                imageVector = Icons.Filled.Favorite,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
         Text(
-            text = category.groupTitle,
+            text = displayTitle,
             style = MaterialTheme.typography.bodyMedium,
             color = if (isFocused || isSelected) {
                 MaterialTheme.colorScheme.onSurface
@@ -662,12 +737,18 @@ fun CategoryChipItem(
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    isFavoritesCategory: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(999.dp)
+    val displayTitle = if (isFavoritesCategory) {
+        stringResource(R.string.livetv_category_favorites)
+    } else {
+        category.groupTitle
+    }
 
     Row(
         modifier = modifier
@@ -704,8 +785,16 @@ fun CategoryChipItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (isFavoritesCategory) {
+            Icon(
+                imageVector = Icons.Filled.Favorite,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
         Text(
-            text = category.groupTitle,
+            text = displayTitle,
             style = MaterialTheme.typography.labelLarge,
             color = if (isFocused || isSelected) {
                 MaterialTheme.colorScheme.onSurface
@@ -724,7 +813,7 @@ fun CategoryChipItem(
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChannelRowItem(
     channel: Channel,
@@ -734,6 +823,12 @@ fun ChannelRowItem(
     upRequester: FocusRequester?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    isFavorite: Boolean = false,
+    showCategorySubtitle: Boolean = false,
+    categoryBadgeText: String? = null,
+    listNameBadge: String? = null,
+    rightRequester: FocusRequester? = null,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -765,7 +860,7 @@ fun ChannelRowItem(
                 if (leftRequester != null) {
                     left = leftRequester
                 }
-                right = FocusRequester.Cancel
+                right = rightRequester ?: FocusRequester.Cancel
                 if (upRequester != null) {
                     up = upRequester
                 }
@@ -773,15 +868,17 @@ fun ChannelRowItem(
             .onFocusChanged { state ->
                 if (state.isFocused) onFocused()
             }
+            .onDpadLongPressOk(onLongPress = onToggleFavorite)
             .clip(shape)
             .background(containerColor)
             .border(if (isFocused) 2.5.dp else 1.dp, borderColor, shape)
             .hoverable(interactionSource = interactionSource)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = MaterialTheme.colorScheme.primary),
                 role = Role.Button,
                 onClick = onClick,
+                onLongClick = onToggleFavorite,
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -802,15 +899,101 @@ fun ChannelRowItem(
             isFocused = isFocused,
         )
 
-        Text(
-            text = channel.name,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f),
-        )
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = channel.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val resolvedCategoryChip = (categoryBadgeText ?: channel.groupTitle).takeIf {
+                showCategorySubtitle && it.isNotBlank()
+            }
+            val resolvedListChip = listNameBadge?.takeIf { it.isNotBlank() }
+            if (resolvedCategoryChip != null || resolvedListChip != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (resolvedCategoryChip != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isFocused) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isFocused) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    } else {
+                                        extendedColors.divider
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("livetv_channel_category_chip_${channel.id}"),
+                        ) {
+                            Text(
+                                text = resolvedCategoryChip,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isFocused) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (resolvedListChip != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(extendedColors.tabSelectedContainer)
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(999.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("livetv_channel_list_chip_${channel.id}"),
+                        ) {
+                            Text(
+                                text = resolvedListChip,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isFavorite) {
+            Icon(
+                imageVector = Icons.Filled.Favorite,
+                contentDescription = stringResource(R.string.livetv_favorite_remove),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .testTag("livetv_channel_fav_badge_${channel.id}"),
+            )
+        }
 
         if (isFocused || isHovered) {
             Box(
@@ -827,6 +1010,183 @@ fun ChannelRowItem(
                     modifier = Modifier.size(20.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Barra compacta de vista previa / información del canal enfocado con botón visible de corazón
+ * accesible con D-Pad (▶ desde la lista de canales) o toque para añadir/quitar de Favoritos.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun LiveTvFocusedChannelBar(
+    channel: Channel,
+    isFavorite: Boolean,
+    favoriteButtonFocusRequester: FocusRequester,
+    leftRequester: FocusRequester?,
+    downRequester: FocusRequester?,
+    upRequester: FocusRequester?,
+    onToggleFavorite: () -> Unit,
+    onFocusStateChanged: (Boolean) -> Unit,
+    categoryDisplay: String = channel.groupTitle,
+    listNameBadge: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val barShape = RoundedCornerShape(12.dp)
+    val btnShape = RoundedCornerShape(10.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, extendedColors.divider, barShape)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("livetv_focused_channel_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ChannelLogoAvatar(
+            channelName = channel.name,
+            logoUrl = channel.logoUrl,
+            isFocused = isFocused,
+            modifier = Modifier.size(38.dp),
+        )
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = channel.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitleText = if (!listNameBadge.isNullOrBlank()) {
+                "$categoryDisplay • $listNameBadge"
+            } else {
+                categoryDisplay
+            }
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.labelSmall,
+                color = extendedColors.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        val btnContainer = when {
+            isFocused -> MaterialTheme.colorScheme.primary
+            isHovered -> extendedColors.tabHoveredContainer
+            isFavorite -> extendedColors.tabSelectedContainer
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        }
+        val btnContent = when {
+            isFocused -> MaterialTheme.colorScheme.onPrimary
+            isFavorite -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val btnBorder = when {
+            isFocused -> extendedColors.focusHalo
+            isFavorite -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else -> extendedColors.divider
+        }
+
+        Row(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .focusRequester(favoriteButtonFocusRequester)
+                .focusProperties {
+                    if (leftRequester != null) left = leftRequester
+                    right = FocusRequester.Cancel
+                    if (upRequester != null) up = upRequester
+                    if (downRequester != null) down = downRequester
+                }
+                .onFocusChanged { state ->
+                    if (state.isFocused) onFocusStateChanged(true)
+                }
+                .clip(btnShape)
+                .background(btnContainer)
+                .border(if (isFocused) 2.5.dp else 1.dp, btnBorder, btnShape)
+                .hoverable(interactionSource = interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(color = MaterialTheme.colorScheme.primary),
+                    role = Role.Button,
+                    onClick = onToggleFavorite,
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("livetv_focused_favorite_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = stringResource(R.string.cd_livetv_toggle_favorite, channel.name),
+                tint = btnContent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(
+                    if (isFavorite) R.string.livetv_favorite_remove else R.string.livetv_favorite_add,
+                ),
+                style = MaterialTheme.typography.labelLarge,
+                color = btnContent,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+fun LiveTvFavoritesEmptyPane(
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .testTag("livetv_favorites_empty"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, extendedColors.divider, shape)
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.FavoriteBorder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(34.dp),
+            )
+            Text(
+                text = stringResource(R.string.livetv_favorites_empty_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.livetv_favorites_empty_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

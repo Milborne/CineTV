@@ -26,12 +26,14 @@ fun TorrentSettingsSection(
     onWifiOnlyChanged: (Boolean) -> Unit,
     onDeleteOnExitChanged: (Boolean) -> Unit,
     onRunSelfTest: (() -> Unit)? = null,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     SettingsCategoryCard(
         title = stringResource(R.string.settings_category_torrents),
         icon = Icons.Filled.CloudDownload,
         testTag = "settings_section_torrents",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingSelectorRow(

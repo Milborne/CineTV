@@ -9,6 +9,7 @@ import com.example.data.local.DEFAULT_USER_ID
     tableName = "favorites",
     indices = [
         Index(value = ["userId", "streamUrl"], unique = true),
+        Index(value = ["userId", "mediaType"]),
     ],
 )
 data class Favorite(
@@ -18,4 +19,7 @@ data class Favorite(
     val streamUrl: String,
     val mediaType: String,
     val userId: String = DEFAULT_USER_ID,
+    val posterUrl: String? = null,
+    val iptvListId: Long? = null,
+    val channelNormalizedName: String? = null,
 )

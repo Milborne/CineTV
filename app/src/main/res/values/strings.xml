@@ -60,7 +60,9 @@
     <!-- Configuración (Parte A) -->
     <string name="cd_nav_settings">Abrir configuración</string>
     <string name="cd_settings_back">Volver al inicio</string>
+    <string name="cd_settings_category_back">Volver a configuración</string>
     <string name="settings_title">Configuración</string>
+    <string name="settings_root_dpad_hint">▲ ▼ Navegar • OK Abrir • Atrás Volver</string>
     <string name="settings_dpad_hint">▲ ▼ Navegar • OK Cambiar • Atrás Volver</string>
     <string name="settings_dialog_hint">▲ ▼ Elegir • OK Confirmar • Atrás Cancelar</string>
 
@@ -256,6 +258,9 @@
     <string name="settings_livetv_autoupdate_12h">Al abrir la app (cada 12 h)</string>
     <string name="settings_livetv_autoupdate_24h">Al abrir la app (cada 24 h)</string>
     <string name="settings_livetv_autoupdate_7d">Cada 7 días</string>
+
+    <string name="settings_livetv_group_first_category_title">Agrupar por la primera categoría</string>
+    <string name="settings_livetv_group_first_category_subtitle">Usa solo la primera categoría de cada canal y unifica duplicados y acentos</string>
 
     <string name="settings_livetv_hidden_categories_title">Ocultar categorías</string>
     <string name="settings_livetv_hidden_categories_subtitle">Elige qué categorías de la lista por defecto se muestran en TV en Vivo y zapping</string>
@@ -618,4 +623,73 @@
     <string name="settings_sub_pos_low">Baja</string>
     <string name="settings_sub_pos_medium">Media</string>
     <string name="settings_sub_pos_high">Alta</string>
+
+    <!-- Favoritos y Continuar viendo (Paso 9A) -->
+    <string name="cd_nav_favorites">Abrir favoritos</string>
+    <string name="favorites_screen_title">Favoritos</string>
+    <string name="favorites_back_button">Volver</string>
+    <string name="cd_favorites_back">Volver al inicio</string>
+    <string name="favorites_dpad_hint">◀ ▶ ▲ ▼ Navegar • OK Abrir • Mantener OK Quitar • Atrás Inicio</string>
+    <string name="favorites_dialog_hint">▲ ▼ Elegir • OK Confirmar • Atrás Cancelar</string>
+    <string name="favorites_section_continue_watching">Continuar viendo</string>
+    <string name="favorites_section_movies">Películas</string>
+    <string name="favorites_section_series">Series</string>
+    <string name="favorites_section_channels">Canales</string>
+    <string name="favorites_empty_title">Aún no tienes favoritos ni reproducciones</string>
+    <string name="favorites_empty_subtitle">Pulsa el botón de corazón en el detalle de una película o serie, en el reproductor o en TV en Vivo para guardarlos aquí.</string>
+    <string name="favorites_cw_remove">Quitar de continuar viendo</string>
+    <string name="favorites_cw_mark_watched">Marcar como visto</string>
+    <string name="favorites_action_remove_short">Quitar</string>
+    <string name="favorites_action_watched_short">Visto</string>
+    <string name="favorites_progress_percent">%1$d%% visto</string>
+    <string name="favorites_removed_feedback">Eliminado de favoritos</string>
+    <string name="favorites_cw_removed_feedback">Quitado de continuar viendo</string>
+    <string name="favorites_cw_watched_feedback">Marcado como visto</string>
+    <string name="favorites_channel_unavailable_badge">No disponible</string>
+    <string name="favorites_channel_unavailable_feedback">Este canal ya no está disponible en su lista</string>
+    <string name="cd_favorites_open_detail">Abrir detalle de %1$s</string>
+    <string name="cd_favorites_resume_item">Continuar viendo %1$s</string>
+    <string name="cd_favorites_play_channel">Reproducir canal %1$s</string>
+    <string name="cd_favorites_remove_item">Quitar %1$s de favoritos</string>
+
+    <!-- Favoritos en reproductor y TV en Vivo -->
+    <string name="cd_player_favorite_add">Añadir a favoritos</string>
+    <string name="cd_player_favorite_remove">Quitar de favoritos</string>
+    <string name="player_favorite_added_feedback">Añadido a favoritos</string>
+    <string name="player_favorite_removed_feedback">Eliminado de favoritos</string>
+    <string name="livetv_category_favorites">Favoritos</string>
+    <string name="livetv_favorites_empty_title">No tienes canales favoritos en esta lista</string>
+    <string name="livetv_favorites_empty_subtitle">Mantén pulsado OK sobre un canal o usa el botón de corazón para agregarlo aquí.</string>
+    <string name="livetv_favorite_add">Favorito</string>
+    <string name="livetv_favorite_remove">En favoritos</string>
+    <string name="livetv_favorite_added_feedback">Canal añadido a favoritos</string>
+    <string name="livetv_favorite_removed_feedback">Canal eliminado de favoritos</string>
+    <string name="cd_livetv_toggle_favorite">Alternar favorito para %1$s</string>
+    <string name="livetv_dpad_hint_with_fav">◀ ▶ Panel / Favorito • ▲ ▼ Navegar • OK Reproducir • Mantener OK Favorito</string>
+
+    <!-- Buscador de canales en TV en Vivo -->
+    <string name="livetv_search_button">Buscar</string>
+    <string name="livetv_search_clear_button">Limpiar</string>
+    <string name="livetv_search_results_header">Resultados para «%1$s»</string>
+    <string name="livetv_search_dialog_title">Buscar canales</string>
+    <string name="livetv_search_dialog_subtitle">Busca por nombre del canal o categoría en la lista activa.</string>
+    <string name="livetv_search_input_label">Nombre del canal</string>
+    <string name="livetv_search_input_placeholder">Ej. ESPN, Noticias, Cine…</string>
+    <string name="livetv_search_empty_error">Escribe al menos un carácter para buscar.</string>
+    <string name="livetv_search_empty_title">Sin canales coincidentes</string>
+    <string name="livetv_search_empty_subtitle">No se encontraron canales para «%1$s» en esta lista.</string>
+    <string name="livetv_search_clear_action">Limpiar búsqueda</string>
+    <string name="cd_livetv_search">Buscar canales en la lista activa</string>
+    <string name="cd_livetv_clear_search">Limpiar búsqueda de canales</string>
+    <string name="livetv_search_entry_label">Buscar canales</string>
+    <string name="livetv_search_entry_placeholder">Buscar por canal o categoría…</string>
+    <string name="livetv_search_only_category_chip">Solo esta categoría</string>
+    <string name="livetv_search_scope_all_lists">Todas las listas</string>
+    <string name="livetv_search_load_more_button">Cargar más resultados</string>
+    <string name="livetv_search_empty_for_query">Sin resultados para «%1$s»</string>
+    <string name="livetv_search_clear_search_action">Borrar búsqueda</string>
+    <string name="livetv_search_dpad_hint">▼ Resultados • Atrás Cerrar teclado / Borrar / Salir</string>
+    <string name="livetv_search_type_to_search">Escribe el nombre de un canal o categoría para buscar.</string>
+    <string name="cd_livetv_search_close">Cerrar buscador</string>
+    <string name="cd_livetv_search_only_category">Limitar búsqueda a la categoría seleccionada</string>
 </resources>

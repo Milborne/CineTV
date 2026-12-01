@@ -64,6 +64,7 @@ fun SettingsCategoryCard(
     icon: ImageVector,
     testTag: String,
     modifier: Modifier = Modifier,
+    showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -75,23 +76,25 @@ fun SettingsCategoryCard(
             .testTag(testTag),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold,
-            )
+        if (showHeader) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
 
         Column(
@@ -101,6 +104,109 @@ fun SettingsCategoryCard(
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.dp, extendedColors.divider, cardShape),
             content = content,
+        )
+    }
+}
+
+@Composable
+fun SettingsCategoryMenuCard(
+    testTag: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val cardShape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, extendedColors.divider, cardShape)
+            .padding(vertical = 4.dp),
+        content = content,
+    )
+}
+
+@Composable
+fun SettingsCategoryMenuItem(
+    title: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val iconShape = RoundedCornerShape(10.dp)
+
+    SettingsInteractiveRowContainer(
+        isFocused = isFocused,
+        isHovered = isHovered,
+        interactionSource = interactionSource,
+        focusRequester = focusRequester,
+        role = Role.Button,
+        testTag = testTag,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(iconShape)
+                .background(
+                    if (isFocused) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                    } else {
+                        extendedColors.tabSelectedContainer
+                    },
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isFocused) {
+                        extendedColors.focusRing
+                    } else {
+                        extendedColors.divider
+                    },
+                    shape = iconShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = if (isFocused) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(22.dp),
         )
     }
 }
@@ -384,6 +490,7 @@ fun SettingInfoRow(
     testTag: String,
     modifier: Modifier = Modifier,
     highlightBadge: Boolean = false,
+    focusRequester: FocusRequester? = null,
 ) {
     val extendedColors = LocalCineTvColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -404,6 +511,13 @@ fun SettingInfoRow(
             .testTag(testTag)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .heightIn(min = 60.dp)
+            .then(
+                if (focusRequester != null) {
+                    Modifier.focusRequester(focusRequester)
+                } else {
+                    Modifier
+                },
+            )
             .clip(rowShape)
             .background(backgroundColor)
             .then(

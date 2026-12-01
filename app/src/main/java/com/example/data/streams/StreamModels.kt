@@ -122,6 +122,7 @@ data class StreamTarget(
     val episode: Int? = null,
     val episodeTitle: String? = null,
     val episodeId: String? = null,
+    val posterUrl: String? = null,
 ) {
     /**
      * Devuelve el identificador del protocolo Stremio:

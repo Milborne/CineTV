@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +78,9 @@ fun TopNavigationBar(
     onTabFocused: (CatalogTab) -> Unit,
     onSettingsClick: () -> Unit,
     onSettingsFocused: () -> Unit,
+    favoritesFocusRequester: FocusRequester = remember { FocusRequester() },
+    onFavoritesClick: () -> Unit = {},
+    onFavoritesFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -83,6 +88,7 @@ fun TopNavigationBar(
     val lastTabRequester = tabFocusRequesters.getValue(tabs.last())
     var lastFocusedTab by remember { mutableStateOf<CatalogTab?>(null) }
     var wasSettingsFocused by remember { mutableStateOf(false) }
+    var wasFavoritesFocused by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -94,26 +100,26 @@ fun TopNavigationBar(
         // Basado estrictamente en el ancho real disponible en dp (nunca en suposiciones fijas):
         // En pantallas >= 520 dp (cualquier TV con overscan y teléfonos en horizontal) se usa una sola fila.
         val showSingleRow = barWidth >= 520.dp
-        val showRemoteLegend = barWidth >= 1060.dp
-        val showBrandBadge = barWidth >= 900.dp
-        val compactLogo = barWidth < 760.dp
-        val compactTabs = barWidth < 780.dp
+        val showRemoteLegend = barWidth >= 1120.dp
+        val showBrandBadge = barWidth >= 960.dp
+        val compactLogo = barWidth < 800.dp
+        val compactTabs = barWidth < 820.dp
         val horizontalPadding = when {
             barWidth >= 1040.dp -> 24.dp
-            barWidth >= 680.dp -> 16.dp
-            else -> 12.dp
+            barWidth >= 680.dp -> 14.dp
+            else -> 10.dp
         }
-        val rowGap = if (barWidth >= 900.dp) 16.dp else 10.dp
+        val rowGap = if (barWidth >= 900.dp) 14.dp else 8.dp
 
         var previousShowSingleRow by remember { mutableStateOf(showSingleRow) }
         LaunchedEffect(showSingleRow) {
             if (previousShowSingleRow != showSingleRow) {
                 previousShowSingleRow = showSingleRow
                 if (!isContentFocused) {
-                    if (wasSettingsFocused) {
-                        settingsFocusRequester.requestFocus()
-                    } else {
-                        tabFocusRequesters[lastFocusedTab ?: selectedTab]?.requestFocus()
+                    when {
+                        wasSettingsFocused -> settingsFocusRequester.requestFocus()
+                        wasFavoritesFocused -> favoritesFocusRequester.requestFocus()
+                        else -> tabFocusRequesters[lastFocusedTab ?: selectedTab]?.requestFocus()
                     }
                 }
             }
@@ -160,7 +166,7 @@ fun TopNavigationBar(
                                 val requester = tabFocusRequesters.getValue(tab)
                                 val prevRequester = tabs.getOrNull(index - 1)?.let { tabFocusRequesters[it] }
                                 val nextRequester = tabs.getOrNull(index + 1)?.let { tabFocusRequesters[it] }
-                                    ?: settingsFocusRequester
+                                    ?: favoritesFocusRequester
 
                                 TvNavigationTab(
                                     tab = tab,
@@ -175,6 +181,7 @@ fun TopNavigationBar(
                                     onFocused = {
                                         lastFocusedTab = tab
                                         wasSettingsFocused = false
+                                        wasFavoritesFocused = false
                                         onTabFocused(tab)
                                     },
                                 )
@@ -184,18 +191,32 @@ fun TopNavigationBar(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (showRemoteLegend) {
                             RemoteKeyLegend()
+                            Spacer(modifier = Modifier.width(4.dp))
                         }
+                        TvFavoritesHeartButton(
+                            focusRequester = favoritesFocusRequester,
+                            previousFocusRequester = lastTabRequester,
+                            nextFocusRequester = settingsFocusRequester,
+                            contentFocusRequester = contentFocusRequester,
+                            onClick = onFavoritesClick,
+                            onFocused = {
+                                wasFavoritesFocused = true
+                                wasSettingsFocused = false
+                                onFavoritesFocused()
+                            },
+                        )
                         TvSettingsGearButton(
                             focusRequester = settingsFocusRequester,
-                            previousFocusRequester = lastTabRequester,
+                            previousFocusRequester = favoritesFocusRequester,
                             contentFocusRequester = contentFocusRequester,
                             onClick = onSettingsClick,
                             onFocused = {
                                 wasSettingsFocused = true
+                                wasFavoritesFocused = false
                                 onSettingsFocused()
                             },
                         )
@@ -219,21 +240,34 @@ fun TopNavigationBar(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (barWidth >= 340.dp) {
+                            if (barWidth >= 380.dp) {
                                 RemoteKeyBadge(
                                     keyLabel = "OK",
                                     actionLabel = stringResource(R.string.hint_dpad_select),
                                 )
                             }
+                            TvFavoritesHeartButton(
+                                focusRequester = favoritesFocusRequester,
+                                previousFocusRequester = lastTabRequester,
+                                nextFocusRequester = settingsFocusRequester,
+                                contentFocusRequester = contentFocusRequester,
+                                onClick = onFavoritesClick,
+                                onFocused = {
+                                    wasFavoritesFocused = true
+                                    wasSettingsFocused = false
+                                    onFavoritesFocused()
+                                },
+                            )
                             TvSettingsGearButton(
                                 focusRequester = settingsFocusRequester,
-                                previousFocusRequester = lastTabRequester,
+                                previousFocusRequester = favoritesFocusRequester,
                                 contentFocusRequester = contentFocusRequester,
                                 onClick = onSettingsClick,
                                 onFocused = {
                                     wasSettingsFocused = true
+                                    wasFavoritesFocused = false
                                     onSettingsFocused()
                                 },
                             )
@@ -260,7 +294,7 @@ fun TopNavigationBar(
                                 val requester = tabFocusRequesters.getValue(tab)
                                 val prevRequester = tabs.getOrNull(index - 1)?.let { tabFocusRequesters[it] }
                                 val nextRequester = tabs.getOrNull(index + 1)?.let { tabFocusRequesters[it] }
-                                    ?: settingsFocusRequester
+                                    ?: favoritesFocusRequester
 
                                 TvNavigationTab(
                                     tab = tab,
@@ -275,6 +309,7 @@ fun TopNavigationBar(
                                     onFocused = {
                                         lastFocusedTab = tab
                                         wasSettingsFocused = false
+                                        wasFavoritesFocused = false
                                         onTabFocused(tab)
                                     },
                                 )
@@ -631,6 +666,82 @@ private fun TvSettingsGearButton(
         Icon(
             imageVector = if (isFocused) Icons.Filled.Settings else Icons.Outlined.Settings,
             contentDescription = stringResource(R.string.cd_nav_settings),
+            tint = iconTint,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun TvFavoritesHeartButton(
+    focusRequester: FocusRequester,
+    previousFocusRequester: FocusRequester,
+    nextFocusRequester: FocusRequester,
+    contentFocusRequester: FocusRequester,
+    onClick: () -> Unit,
+    onFocused: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val buttonShape = RoundedCornerShape(10.dp)
+    val containerColor = when {
+        isPressed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        isFocused -> extendedColors.tabFocusedContainer
+        isHovered -> extendedColors.tabHoveredContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    }
+    val borderColor = when {
+        isFocused -> extendedColors.focusRing
+        isHovered -> extendedColors.focusRing.copy(alpha = 0.65f)
+        else -> extendedColors.divider
+    }
+    val borderWidth = if (isFocused) 2.5.dp else 1.dp
+    val iconTint = if (isFocused || isHovered) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .testTag("nav_favorites_button")
+            .focusRequester(focusRequester)
+            .focusProperties {
+                left = previousFocusRequester
+                right = nextFocusRequester
+                up = FocusRequester.Cancel
+                down = contentFocusRequester
+            }
+            .onFocusChanged { state ->
+                if (state.isFocused) {
+                    onFocused()
+                }
+            }
+            .clip(buttonShape)
+            .background(containerColor)
+            .border(borderWidth, borderColor, buttonShape)
+            .hoverable(interactionSource = interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = MaterialTheme.colorScheme.primary),
+                role = Role.Button,
+                onClick = {
+                    focusRequester.requestFocus()
+                    onClick()
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (isFocused) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+            contentDescription = stringResource(R.string.cd_nav_favorites),
             tint = iconTint,
             modifier = Modifier.size(22.dp),
         )

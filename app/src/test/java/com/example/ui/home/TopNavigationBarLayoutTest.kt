@@ -49,6 +49,7 @@ class TopNavigationBarLayoutTest {
             CineTvTheme {
                 val isTv = rememberIsTelevisionDevice()
                 val tabRequesters = remember { CatalogTab.entries.associateWith { FocusRequester() } }
+                val favoritesRequester = remember { FocusRequester() }
                 val settingsRequester = remember { FocusRequester() }
                 val contentRequester = remember { FocusRequester() }
                 androidx.compose.foundation.layout.BoxWithConstraints(
@@ -62,10 +63,13 @@ class TopNavigationBarLayoutTest {
                         isWideLayout = maxWidth >= 560.dp,
                         isContentFocused = false,
                         tabFocusRequesters = tabRequesters,
+                        favoritesFocusRequester = favoritesRequester,
                         settingsFocusRequester = settingsRequester,
                         contentFocusRequester = contentRequester,
                         onTabSelected = {},
                         onTabFocused = {},
+                        onFavoritesClick = {},
+                        onFavoritesFocused = {},
                         onSettingsClick = {},
                         onSettingsFocused = {},
                     )
@@ -78,12 +82,14 @@ class TopNavigationBarLayoutTest {
         val moviesNode = composeRule.onNodeWithTag("tab_movies").assertIsDisplayed()
         val seriesNode = composeRule.onNodeWithTag("tab_series").assertIsDisplayed()
         val liveTvNode = composeRule.onNodeWithTag("tab_live_tv").assertIsDisplayed()
+        val favoritesNode = composeRule.onNodeWithTag("nav_favorites_button").assertIsDisplayed()
         val settingsNode = composeRule.onNodeWithTag("nav_settings_button").assertIsDisplayed()
 
         val logoBounds = logoNode.getUnclippedBoundsInRoot()
         val moviesBounds = moviesNode.getUnclippedBoundsInRoot()
         val seriesBounds = seriesNode.getUnclippedBoundsInRoot()
         val liveTvBounds = liveTvNode.getUnclippedBoundsInRoot()
+        val favoritesBounds = favoritesNode.getUnclippedBoundsInRoot()
         val settingsBounds = settingsNode.getUnclippedBoundsInRoot()
 
         val allElements = listOf(
@@ -91,6 +97,7 @@ class TopNavigationBarLayoutTest {
             "movies" to moviesBounds,
             "series" to seriesBounds,
             "liveTv" to liveTvBounds,
+            "favorites" to favoritesBounds,
             "settings" to settingsBounds,
         )
 
@@ -123,11 +130,12 @@ class TopNavigationBarLayoutTest {
             )
         }
 
-        // Orden izquierda-a-derecha sin solapamiento
+        // Orden izquierda-a-derecha sin solapamiento: Logo -> Películas -> Series -> TV en Vivo -> Favoritos -> Configuración
         assertTrue("Logo debe quedar a la izquierda de Películas", logoBounds.right <= moviesBounds.left + tolerance)
         assertTrue("Películas debe quedar a la izquierda de Series", moviesBounds.right <= seriesBounds.left + tolerance)
         assertTrue("Series debe quedar a la izquierda de TV en Vivo", seriesBounds.right <= liveTvBounds.left + tolerance)
-        assertTrue("TV en Vivo debe quedar a la izquierda de Configuración", liveTvBounds.right <= settingsBounds.left + tolerance)
+        assertTrue("TV en Vivo debe quedar a la izquierda de Favoritos", liveTvBounds.right <= favoritesBounds.left + tolerance)
+        assertTrue("Favoritos debe quedar inmediatamente a la izquierda de Configuración", favoritesBounds.right <= settingsBounds.left + tolerance)
 
         if (expectTvOverscan) {
             assertTrue(

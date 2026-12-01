@@ -197,6 +197,7 @@ fun MediaDetailScreen(
                     mediaType = CatalogMediaType.MOVIE,
                     imdbId = uiState.summary.id,
                     title = uiState.displayTitle,
+                    posterUrl = uiState.displayPosterUrl,
                 ),
                 DetailReturnFocus.PlayButton,
             )
@@ -213,6 +214,7 @@ fun MediaDetailScreen(
                         episode = firstEpisode.episode,
                         episodeTitle = firstEpisode.title,
                         episodeId = firstEpisode.id,
+                        posterUrl = uiState.displayPosterUrl,
                     ),
                     DetailReturnFocus.PlayButton,
                 )
@@ -519,6 +521,7 @@ fun MediaDetailScreen(
                                             episode = episode.episode,
                                             episodeTitle = episode.title,
                                             episodeId = episode.id,
+                                            posterUrl = uiState.displayPosterUrl,
                                         ),
                                         DetailReturnFocus.Episode(episode.id),
                                     )

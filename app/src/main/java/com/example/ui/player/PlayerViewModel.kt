@@ -5,6 +5,10 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.catalog.CatalogFavoriteKey
+import com.example.data.catalog.CatalogMediaType
+import com.example.data.catalog.CatalogProgressKey
+import com.example.data.iptv.ChannelFavoriteKey
 import com.example.data.local.DEFAULT_USER_ID
 import com.example.data.local.entity.Channel
 import com.example.data.local.entity.PlaybackProgress
@@ -20,6 +24,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,11 +56,31 @@ data class PlayerUiState(
     val bufferedPositionMs: Long = 0L,
     val resizeMode: VideoResizeMode = VideoResizeMode.FIT,
     val isAudioIncompatible: Boolean = false,
+    val canToggleFavorite: Boolean = false,
+    val isFavorite: Boolean = false,
+    val favoriteFeedbackAdded: Boolean? = null,
+    val favoriteFeedbackTick: Int = 0,
     val errorInfo: PlaybackErrorInfo? = null,
     val errorMessage: String? = null,
 ) {
     val isShowingResumePrompt: Boolean
         get() = !isLiveChannel && resumePromptPositionMs != null
+}
+
+private sealed interface PlayerFavoriteTarget {
+    val favoriteKey: String
+
+    data class Catalog(
+        override val favoriteKey: String,
+        val title: String,
+        val mediaType: CatalogMediaType,
+        val posterUrl: String?,
+    ) : PlayerFavoriteTarget
+
+    data class LiveChannel(
+        override val favoriteKey: String,
+        val channel: Channel,
+    ) : PlayerFavoriteTarget
 }
 
 class PlayerViewModel(
@@ -64,9 +90,17 @@ class PlayerViewModel(
     private val settingsRepository: SettingsRepository? = null,
     private val liveTvRepository: LiveTvRepository? = null,
     initialLiveChannelId: Long? = null,
+    initialLiveZapChannelIds: List<Long> = emptyList(),
     initialProgressKey: String? = null,
     initialSubtitle: String? = null,
     initialAttemptId: Long = 0L,
+    initialContentMediaType: CatalogMediaType? = null,
+    initialStremioContentId: String? = null,
+    initialContentTitle: String? = null,
+    initialPosterUrl: String? = null,
+    initialSeason: Int? = null,
+    initialEpisode: Int? = null,
+    initialEpisodeTitle: String? = null,
     private val persistenceScope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = { System.currentTimeMillis() },
@@ -76,10 +110,23 @@ class PlayerViewModel(
     private var hasExplicitProgressKey: Boolean = !initialProgressKey.isNullOrBlank()
     private var activeProgressKey: String =
         initialProgressKey?.trim()?.takeIf { it.isNotEmpty() } ?: initialStreamUrl
+    private var activeContentMediaType: CatalogMediaType? = initialContentMediaType
+    private var activeStremioContentId: String? = initialStremioContentId?.trim()?.takeIf { it.isNotEmpty() }
+    private var activeContentTitle: String? = initialContentTitle?.trim()?.takeIf { it.isNotEmpty() }
+    private var activePosterUrl: String? = initialPosterUrl?.trim()?.takeIf { it.isNotEmpty() }
+    private var activeSeason: Int? = initialSeason
+    private var activeEpisode: Int? = initialEpisode
+    private var activeEpisodeTitle: String? = initialEpisodeTitle?.trim()?.takeIf { it.isNotEmpty() }
     private var activeSessionId: Long = Long.MIN_VALUE
     private var activeAttemptId: Long = initialAttemptId
     private var activeLiveChannel: Channel? = null
+    private var activeLiveZapChannelIds: List<Long> = if (initialLiveChannelId != null) {
+        initialLiveZapChannelIds
+    } else {
+        emptyList()
+    }
     private var zapJob: Job? = null
+    private var favoriteObservationJob: Job? = null
 
     private val initialIsTorrent: Boolean =
         initialLiveChannelId == null && TorrentSourceParser.isTorrentSource(initialStreamUrl)
@@ -106,8 +153,11 @@ class PlayerViewModel(
     init {
         if (initialLiveChannelId != null) {
             loadLiveChannelMetadata(initialLiveChannelId, incrementTick = true)
-        } else if (!initialIsTorrent) {
-            loadSavedProgress(activeProgressKey)
+        } else {
+            observeActiveFavorite()
+            if (!initialIsTorrent) {
+                loadSavedProgress(activeProgressKey)
+            }
         }
     }
 
@@ -116,28 +166,58 @@ class PlayerViewModel(
         title: String,
         sessionId: Long,
         liveChannelId: Long? = null,
+        liveZapChannelIds: List<Long> = emptyList(),
         progressKey: String? = null,
         subtitle: String? = null,
         attemptId: Long = sessionId,
+        contentMediaType: CatalogMediaType? = activeContentMediaType,
+        stremioContentId: String? = activeStremioContentId,
+        contentTitle: String? = activeContentTitle,
+        posterUrl: String? = activePosterUrl,
+        season: Int? = activeSeason,
+        episode: Int? = activeEpisode,
+        episodeTitle: String? = activeEpisodeTitle,
     ) {
         val resolvedProgressKey = progressKey?.trim()?.takeIf { it.isNotEmpty() } ?: streamUrl
         val normalizedSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedStremioId = stremioContentId?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedContentTitle = contentTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPosterUrl = posterUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedEpisodeTitle = episodeTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedZapIds = if (liveChannelId != null) liveZapChannelIds else emptyList()
         if (attemptId == activeAttemptId &&
             sessionId == activeSessionId &&
             streamUrl == activeStreamUrl &&
             resolvedProgressKey == activeProgressKey &&
             liveChannelId == _uiState.value.liveChannelId &&
-            normalizedSubtitle == _uiState.value.subtitle
+            resolvedZapIds == activeLiveZapChannelIds &&
+            normalizedSubtitle == _uiState.value.subtitle &&
+            contentMediaType == activeContentMediaType &&
+            normalizedStremioId == activeStremioContentId &&
+            normalizedContentTitle == activeContentTitle &&
+            normalizedPosterUrl == activePosterUrl &&
+            season == activeSeason &&
+            episode == activeEpisode &&
+            normalizedEpisodeTitle == activeEpisodeTitle
         ) {
             return
         }
         zapJob?.cancel()
+        favoriteObservationJob?.cancel()
         activeSessionId = sessionId
         activeAttemptId = attemptId
         activeStreamUrl = streamUrl
         hasExplicitProgressKey = !progressKey.isNullOrBlank()
         activeProgressKey = resolvedProgressKey
+        activeContentMediaType = contentMediaType
+        activeStremioContentId = normalizedStremioId
+        activeContentTitle = normalizedContentTitle
+        activePosterUrl = normalizedPosterUrl
+        activeSeason = season
+        activeEpisode = episode
+        activeEpisodeTitle = normalizedEpisodeTitle
         activeLiveChannel = null
+        activeLiveZapChannelIds = resolvedZapIds
         lastSavedPositionMs = -1L
 
         val isLive = liveChannelId != null
@@ -163,8 +243,11 @@ class PlayerViewModel(
 
         if (liveChannelId != null) {
             loadLiveChannelMetadata(liveChannelId, incrementTick = false)
-        } else if (!isTorrent) {
-            loadSavedProgress(resolvedProgressKey)
+        } else {
+            observeActiveFavorite()
+            if (!isTorrent) {
+                loadSavedProgress(resolvedProgressKey)
+            }
         }
     }
 
@@ -214,30 +297,162 @@ class PlayerViewModel(
     private fun loadLiveChannelMetadata(channelId: Long, incrementTick: Boolean) {
         val repo = liveTvRepository ?: return
         val sessionAtStart = activeSessionId
+        val zapIds = activeLiveZapChannelIds
         viewModelScope.launch {
-            val context = runCatching {
+            val groupByFirst = runCatching {
                 withContext(ioDispatcher) {
-                    repo.getChannelContext(channelId)
+                    settingsRepository?.getCurrentSettings()?.groupByFirstCategory ?: true
+                }
+            }.getOrDefault(true)
+
+            val resolved: Triple<Channel, Int, Int> = runCatching {
+                withContext(ioDispatcher) {
+                    if (zapIds.isNotEmpty()) {
+                        val channel = repo.getChannelById(channelId)
+                        if (channel != null) {
+                            val idx = zapIds.indexOf(channel.id)
+                            val number = if (idx >= 0) idx + 1 else 1
+                            Triple(channel, number, zapIds.size)
+                        } else {
+                            null
+                        }
+                    } else {
+                        repo.getChannelContext(
+                            channelId = channelId,
+                            groupByFirstCategory = groupByFirst,
+                        )?.let { ctx ->
+                            Triple(ctx.channel, ctx.numberInCategory, ctx.totalInCategory)
+                        }
+                    }
                 }
             }.onFailure { error ->
                 Log.e(LOG_TAG, "Error consultando metadatos del canal en Room", error)
             }.getOrNull() ?: return@launch
 
             if (activeSessionId != sessionAtStart) return@launch
-            activeLiveChannel = context.channel
-            activeStreamUrl = context.channel.streamUrl
+            val (channel, numberInList, totalInList) = resolved
+            activeLiveChannel = channel
+            activeStreamUrl = channel.streamUrl
             _uiState.update { state ->
                 state.copy(
-                    streamUrl = context.channel.streamUrl,
-                    title = context.channel.name,
-                    streamFormat = ExoPlayerFactory.detectStreamFormat(context.channel.streamUrl),
+                    streamUrl = channel.streamUrl,
+                    title = channel.name,
+                    streamFormat = ExoPlayerFactory.detectStreamFormat(channel.streamUrl),
                     isLiveChannel = true,
-                    liveChannelId = context.channel.id,
-                    liveCategoryName = context.channel.groupTitle,
-                    liveChannelNumber = context.numberInCategory,
-                    liveCategoryTotal = context.totalInCategory,
+                    liveChannelId = channel.id,
+                    liveCategoryName = channel.displayCategory(groupByFirst),
+                    liveChannelNumber = numberInList,
+                    liveCategoryTotal = totalInList,
                     channelSwitchTick = if (incrementTick) state.channelSwitchTick + 1 else state.channelSwitchTick,
                 )
+            }
+            observeActiveFavorite()
+        }
+    }
+
+    private fun resolveFavoriteTarget(): PlayerFavoriteTarget? {
+        if (_uiState.value.isLiveChannel) {
+            val channel = activeLiveChannel ?: return null
+            return PlayerFavoriteTarget.LiveChannel(
+                favoriteKey = ChannelFavoriteKey.buildKey(channel),
+                channel = channel,
+            )
+        }
+        val parsedProgress = CatalogProgressKey.parse(activeProgressKey)
+        val mediaType = activeContentMediaType ?: parsedProgress?.mediaType ?: return null
+        val imdbId = when (mediaType) {
+            CatalogMediaType.SERIES -> {
+                parsedProgress?.imdbId
+                    ?: SeriesIdResolver.resolveSeriesId(
+                        contentMediaType = mediaType,
+                        stremioContentId = activeStremioContentId,
+                        progressKey = activeProgressKey,
+                    )
+            }
+
+            CatalogMediaType.MOVIE -> {
+                parsedProgress?.imdbId
+                    ?: activeStremioContentId?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        } ?: return null
+
+        val favoriteTitle = activeContentTitle
+            ?: _uiState.value.title.substringBefore(" • ").trim().ifEmpty { _uiState.value.title }
+
+        return PlayerFavoriteTarget.Catalog(
+            favoriteKey = CatalogFavoriteKey.buildKey(type = mediaType, imdbId = imdbId),
+            title = favoriteTitle,
+            mediaType = mediaType,
+            posterUrl = activePosterUrl,
+        )
+    }
+
+    private fun observeActiveFavorite() {
+        favoriteObservationJob?.cancel()
+        val target = resolveFavoriteTarget()
+        if (target == null) {
+            _uiState.update { it.copy(canToggleFavorite = false, isFavorite = false) }
+            return
+        }
+        _uiState.update { it.copy(canToggleFavorite = true) }
+        val expectedKey = target.favoriteKey
+        favoriteObservationJob = viewModelScope.launch {
+            mediaRepository
+                .observeIsFavorite(expectedKey)
+                .distinctUntilChanged()
+                .catch { error ->
+                    Log.e(LOG_TAG, "Error observando favorito activo en Room", error)
+                }
+                .collect { fav ->
+                    _uiState.update { state ->
+                        if (state.canToggleFavorite && state.isFavorite == fav) {
+                            state
+                        } else {
+                            state.copy(canToggleFavorite = true, isFavorite = fav)
+                        }
+                    }
+                }
+        }
+    }
+
+    fun toggleFavorite() {
+        val target = resolveFavoriteTarget() ?: return
+        viewModelScope.launch {
+            val added = runCatching {
+                withContext(ioDispatcher) {
+                    when (target) {
+                        is PlayerFavoriteTarget.Catalog -> mediaRepository.toggleCatalogFavorite(
+                            favoriteKey = target.favoriteKey,
+                            title = target.title,
+                            mediaType = target.mediaType.roomMediaType,
+                            posterUrl = target.posterUrl,
+                        )
+
+                        is PlayerFavoriteTarget.LiveChannel -> mediaRepository.toggleChannelFavorite(
+                            channel = target.channel,
+                        )
+                    }
+                }
+            }.onFailure { error ->
+                Log.e(LOG_TAG, "Error alternando favorito desde el reproductor", error)
+            }.getOrNull() ?: return@launch
+
+            _uiState.update { state ->
+                state.copy(
+                    isFavorite = added,
+                    favoriteFeedbackAdded = added,
+                    favoriteFeedbackTick = state.favoriteFeedbackTick + 1,
+                )
+            }
+        }
+    }
+
+    fun dismissFavoriteFeedback() {
+        _uiState.update { state ->
+            if (state.favoriteFeedbackAdded == null) {
+                state
+            } else {
+                state.copy(favoriteFeedbackAdded = null)
             }
         }
     }
@@ -251,10 +466,12 @@ class PlayerViewModel(
         title: String,
     ) {
         zapJob?.cancel()
+        favoriteObservationJob?.cancel()
         activeStreamUrl = streamUrl
         hasExplicitProgressKey = false
         activeProgressKey = streamUrl
         activeLiveChannel = null
+        activeLiveZapChannelIds = emptyList()
         lastSavedPositionMs = -1L
 
         _uiState.value = PlayerUiState(
@@ -275,9 +492,11 @@ class PlayerViewModel(
     }
 
     /**
-     * Cambia al canal siguiente (D-Pad Arriba) o anterior (D-Pad Abajo) dentro de la misma categoría
-     * con wrap-around en los extremos, respetando categorías ocultas y restableciendo la relación
-     * de aspecto al valor por defecto ([VideoResizeMode.FIT]).
+     * Cambia al canal siguiente (D-Pad Arriba) o anterior (D-Pad Abajo).
+     * - Si la reproducción empezó desde resultados de búsqueda, recorre únicamente los resultados
+     *   de esa búsqueda con wrap-around.
+     * - En caso contrario, recorre la categoría activa (agrupada o sin agrupar según ajuste),
+     *   respetando categorías ocultas y restableciendo la relación de aspecto a [VideoResizeMode.FIT].
      */
     fun zapChannel(next: Boolean) {
         val currentState = _uiState.value
@@ -286,34 +505,67 @@ class PlayerViewModel(
 
         zapJob?.cancel()
         val sessionAtStart = activeSessionId
+        val zapIds = activeLiveZapChannelIds
         zapJob = viewModelScope.launch {
-            val currentChannel = activeLiveChannel ?: currentState.liveChannelId?.let { id ->
+            val currentSettings = runCatching {
+                withContext(ioDispatcher) { settingsRepository?.getCurrentSettings() }
+            }.getOrNull()
+            val groupByFirst = currentSettings?.groupByFirstCategory ?: true
+
+            val resolvedTarget: Triple<Channel, Int, Int> = if (zapIds.isNotEmpty()) {
+                val currentId = activeLiveChannel?.id ?: currentState.liveChannelId ?: return@launch
+                val currentIdx = zapIds.indexOf(currentId)
+                val size = zapIds.size
+                val step = if (next) 1 else -1
                 runCatching {
-                    withContext(ioDispatcher) { repo.getChannelContext(id)?.channel }
+                    withContext(ioDispatcher) {
+                        var found: Triple<Channel, Int, Int>? = null
+                        for (offset in 1..size) {
+                            val candidateIdx = if (currentIdx >= 0) {
+                                ((currentIdx + step * offset) % size + size) % size
+                            } else {
+                                if (next) (offset - 1) % size else (size - offset) % size
+                            }
+                            val candidate = repo.getChannelById(zapIds[candidateIdx])
+                            if (candidate != null) {
+                                found = Triple(candidate, candidateIdx + 1, size)
+                                break
+                            }
+                        }
+                        found
+                    }
+                }.onFailure { error ->
+                    Log.e(LOG_TAG, "Error consultando canal de búsqueda adyacente en Room", error)
                 }.getOrNull()
+            } else {
+                val currentChannel = activeLiveChannel ?: currentState.liveChannelId?.let { id ->
+                    runCatching {
+                        withContext(ioDispatcher) {
+                            repo.getChannelContext(id, groupByFirstCategory = groupByFirst)?.channel
+                        }
+                    }.getOrNull()
+                } ?: return@launch
+
+                val hiddenCategories = currentSettings?.hiddenCategoriesFor(currentChannel.listId).orEmpty()
+                runCatching {
+                    withContext(ioDispatcher) {
+                        repo.getAdjacentChannel(
+                            currentChannel = currentChannel,
+                            next = next,
+                            hiddenCategories = hiddenCategories,
+                            groupByFirstCategory = groupByFirst,
+                        )
+                    }
+                }.onFailure { error ->
+                    Log.e(LOG_TAG, "Error consultando canal adyacente en Room", error)
+                }.getOrNull()?.let { ctx ->
+                    Triple(ctx.channel, ctx.numberInCategory, ctx.totalInCategory)
+                }
             } ?: return@launch
-
-            val hiddenCategories = runCatching {
-                withContext(ioDispatcher) {
-                    settingsRepository?.getCurrentSettings()?.hiddenCategoriesFor(currentChannel.listId).orEmpty()
-                }
-            }.getOrDefault(emptySet())
-
-            val nextContext = runCatching {
-                withContext(ioDispatcher) {
-                    repo.getAdjacentChannel(
-                        currentChannel = currentChannel,
-                        next = next,
-                        hiddenCategories = hiddenCategories,
-                    )
-                }
-            }.onFailure { error ->
-                Log.e(LOG_TAG, "Error consultando canal adyacente en Room", error)
-            }.getOrNull() ?: return@launch
 
             if (activeSessionId != sessionAtStart) return@launch
 
-            val target = nextContext.channel
+            val (target, numberInList, totalInList) = resolvedTarget
             activeLiveChannel = target
             activeStreamUrl = target.streamUrl
 
@@ -325,9 +577,9 @@ class PlayerViewModel(
                     streamFormat = ExoPlayerFactory.detectStreamFormat(target.streamUrl),
                     isLiveChannel = true,
                     liveChannelId = target.id,
-                    liveCategoryName = target.groupTitle,
-                    liveChannelNumber = nextContext.numberInCategory,
-                    liveCategoryTotal = nextContext.totalInCategory,
+                    liveCategoryName = target.displayCategory(groupByFirst),
+                    liveChannelNumber = numberInList,
+                    liveCategoryTotal = totalInList,
                     channelSwitchTick = state.channelSwitchTick + 1,
                     isCheckingSavedProgress = false,
                     resumePromptPositionMs = null,
@@ -344,6 +596,7 @@ class PlayerViewModel(
                     errorMessage = null,
                 )
             }
+            observeActiveFavorite()
         }
     }
 
@@ -551,12 +804,48 @@ class PlayerViewModel(
 
         lastSavedPositionMs = safePosition
         val targetStreamUrl = activeProgressKey
+        val parsedKey = CatalogProgressKey.parse(targetStreamUrl)
+        val resolvedCatalogType = activeContentMediaType ?: parsedKey?.mediaType
+        val resolvedMediaType = resolvedCatalogType?.roomMediaType
+        val resolvedSeriesId = if (resolvedCatalogType == CatalogMediaType.SERIES) {
+            parsedKey?.imdbId ?: SeriesIdResolver.resolveSeriesId(
+                contentMediaType = activeContentMediaType,
+                stremioContentId = activeStremioContentId,
+                progressKey = targetStreamUrl,
+            )
+        } else {
+            null
+        }
+        val resolvedSeason = if (resolvedCatalogType == CatalogMediaType.SERIES) {
+            activeSeason ?: parsedKey?.season
+        } else {
+            null
+        }
+        val resolvedEpisode = if (resolvedCatalogType == CatalogMediaType.SERIES) {
+            activeEpisode ?: parsedKey?.episode
+        } else {
+            null
+        }
+        val resolvedTitle = activeContentTitle
+            ?: currentState.title.trim().takeIf { it.isNotEmpty() }
+        val resolvedEpisodeTitle = if (resolvedCatalogType == CatalogMediaType.SERIES) {
+            activeEpisodeTitle
+        } else {
+            null
+        }
         val progress = PlaybackProgress(
             streamUrl = targetStreamUrl,
             positionMs = safePosition,
             durationMs = safeDuration,
             lastUpdated = clock(),
             userId = DEFAULT_USER_ID,
+            title = resolvedTitle,
+            posterUrl = activePosterUrl,
+            mediaType = resolvedMediaType,
+            seriesId = resolvedSeriesId,
+            season = resolvedSeason,
+            episode = resolvedEpisode,
+            episodeTitle = resolvedEpisodeTitle,
         )
 
         val scope = persistenceScope ?: viewModelScope
@@ -595,6 +884,12 @@ class PlayerViewModel(
         }
     }
 
+    override fun onCleared() {
+        zapJob?.cancel()
+        favoriteObservationJob?.cancel()
+        super.onCleared()
+    }
+
     companion object {
         private const val LOG_TAG = "CineTV_Player"
         const val SEEK_INCREMENT_MS = 10_000L
@@ -627,9 +922,17 @@ class PlayerViewModel(
             settingsRepository: SettingsRepository? = null,
             liveTvRepository: LiveTvRepository? = null,
             initialLiveChannelId: Long? = null,
+            initialLiveZapChannelIds: List<Long> = emptyList(),
             initialProgressKey: String? = null,
             initialSubtitle: String? = null,
             initialAttemptId: Long = 0L,
+            initialContentMediaType: CatalogMediaType? = null,
+            initialStremioContentId: String? = null,
+            initialContentTitle: String? = null,
+            initialPosterUrl: String? = null,
+            initialSeason: Int? = null,
+            initialEpisode: Int? = null,
+            initialEpisodeTitle: String? = null,
             persistenceScope: CoroutineScope? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -644,9 +947,17 @@ class PlayerViewModel(
                     settingsRepository = settingsRepository,
                     liveTvRepository = liveTvRepository,
                     initialLiveChannelId = initialLiveChannelId,
+                    initialLiveZapChannelIds = initialLiveZapChannelIds,
                     initialProgressKey = initialProgressKey,
                     initialSubtitle = initialSubtitle,
                     initialAttemptId = initialAttemptId,
+                    initialContentMediaType = initialContentMediaType,
+                    initialStremioContentId = initialStremioContentId,
+                    initialContentTitle = initialContentTitle,
+                    initialPosterUrl = initialPosterUrl,
+                    initialSeason = initialSeason,
+                    initialEpisode = initialEpisode,
+                    initialEpisodeTitle = initialEpisodeTitle,
                     persistenceScope = persistenceScope,
                 ) as T
             }

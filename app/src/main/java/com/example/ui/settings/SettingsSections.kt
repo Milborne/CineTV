@@ -55,12 +55,14 @@ fun PlaybackSettingsSection(
     onAutoPlayNextChanged: (Boolean) -> Unit,
     onResumePlaybackChanged: (Boolean) -> Unit,
     onOpenPlayMagnet: (() -> Unit)? = null,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     SettingsCategoryCard(
         title = stringResource(R.string.settings_category_playback),
         icon = Icons.Filled.PlayCircle,
         testTag = "settings_section_playback",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingSelectorRow(
@@ -126,12 +128,14 @@ fun SubtitlesAudioSettingsSection(
     onOpenSubtitleEdgeSelector: () -> Unit,
     onOpenSubtitlePositionSelector: () -> Unit,
     onAutoEnableSubtitlesChanged: (Boolean) -> Unit,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     SettingsCategoryCard(
         title = stringResource(R.string.settings_category_subtitles_audio),
         icon = Icons.Filled.Subtitles,
         testTag = "settings_section_subtitles_audio",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingSelectorRow(
@@ -294,6 +298,8 @@ fun LiveTvSettingsSection(
     onOpenAutoUpdateSelector: () -> Unit,
     onOpenHiddenCategories: () -> Unit,
     onOpenEpgDialog: () -> Unit,
+    onGroupByFirstCategoryChanged: (Boolean) -> Unit = {},
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val defaultListLabel = resolvedDefaultList?.name
@@ -320,6 +326,7 @@ fun LiveTvSettingsSection(
         title = stringResource(R.string.settings_category_livetv),
         icon = Icons.Filled.Tv,
         testTag = "settings_section_livetv",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingSelectorRow(
@@ -340,6 +347,16 @@ fun LiveTvSettingsSection(
             onClick = onOpenAutoUpdateSelector,
             testTag = "setting_livetv_auto_update",
             focusRequester = autoUpdateRowFocusRequester,
+        )
+
+        SettingsRowDivider()
+
+        SettingToggleRow(
+            title = stringResource(R.string.settings_livetv_group_first_category_title),
+            subtitle = stringResource(R.string.settings_livetv_group_first_category_subtitle),
+            checked = settings.groupByFirstCategory,
+            onCheckedChange = onGroupByFirstCategoryChanged,
+            testTag = "setting_livetv_group_first_category",
         )
 
         SettingsRowDivider()
@@ -371,15 +388,18 @@ fun PerformanceSettingsSection(
     settings: AppSettings,
     isClearingCache: Boolean,
     bufferSizeFocusRequester: FocusRequester,
+    clearCacheFocusRequester: FocusRequester? = null,
     onClearCache: () -> Unit,
     onOpenBufferSizeSelector: () -> Unit,
     onLowMemoryModeChanged: (Boolean) -> Unit,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     SettingsCategoryCard(
         title = stringResource(R.string.settings_category_performance),
         icon = Icons.Filled.Speed,
         testTag = "settings_section_performance",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingActionRow(
@@ -393,6 +413,7 @@ fun PerformanceSettingsSection(
             isWorking = isClearingCache,
             onClick = onClearCache,
             testTag = "setting_clear_cache",
+            focusRequester = clearCacheFocusRequester,
         )
 
         SettingsRowDivider()
@@ -426,8 +447,10 @@ fun PerformanceSettingsSection(
 @Composable
 fun AboutSettingsSection(
     appVersion: String,
+    versionFocusRequester: FocusRequester? = null,
     crashDiagnosticsFocusRequester: FocusRequester? = null,
     onOpenCrashDiagnostics: (() -> Unit)? = null,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -440,6 +463,7 @@ fun AboutSettingsSection(
         title = stringResource(R.string.settings_category_about),
         icon = Icons.Filled.Info,
         testTag = "settings_section_about",
+        showHeader = showHeader,
         modifier = modifier,
     ) {
         SettingInfoRow(
@@ -448,6 +472,7 @@ fun AboutSettingsSection(
             badgeText = "v$appVersion",
             highlightBadge = true,
             testTag = "setting_about_version",
+            focusRequester = versionFocusRequester,
         )
 
         if (onOpenCrashDiagnostics != null) {
