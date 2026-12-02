@@ -133,6 +133,11 @@ fun CrashDiagnosticsScreen(
     val sections = remember(snapshot) {
         listOf(
             DiagnosticLogSection(
+                key = "torrent_log",
+                titleRes = R.string.diagnostics_section_torrent_log,
+                text = snapshot.torrentDiagnosticsText,
+            ),
+            DiagnosticLogSection(
                 key = "last_crash",
                 titleRes = R.string.diagnostics_section_last_crash,
                 text = snapshot.lastCrashText,
@@ -369,9 +374,10 @@ private fun FocusableLogChunkCard(
         SelectionContainer {
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodySmall.copy(
+                style = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = if (isMuted) FontFamily.Default else FontFamily.Monospace,
-                    lineHeight = 18.sp,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
                 ),
                 color = if (isMuted) {
                     extendedColors.mutedText

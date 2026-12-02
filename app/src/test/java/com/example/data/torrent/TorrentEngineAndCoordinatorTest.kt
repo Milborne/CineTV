@@ -29,6 +29,8 @@ class TorrentEngineAndCoordinatorTest {
         var startedFileIdx: Int? = null
         var startedConfig: TorrentStartConfig? = null
         var startCount: Int = 0
+        var restartCount: Int = 0
+        var forceReannounceCount: Int = 0
         var pauseCount: Int = 0
         var resumeCount: Int = 0
         var stopCount: Int = 0
@@ -44,6 +46,21 @@ class TorrentEngineAndCoordinatorTest {
                 status = TorrentEngineStatus.CONNECTING,
                 peers = 0,
             )
+        }
+
+        override fun restart(magnet: String, fileIdx: Int?, config: TorrentStartConfig) {
+            restartCount++
+            startedMagnet = magnet
+            startedFileIdx = fileIdx
+            startedConfig = config
+            _state.value = TorrentEngineState(
+                status = TorrentEngineStatus.CONNECTING,
+                peers = 0,
+            )
+        }
+
+        override fun forceReannounce() {
+            forceReannounceCount++
         }
 
         override fun pause() {
@@ -219,7 +236,7 @@ class TorrentEngineAndCoordinatorTest {
     }
 
     @Test
-    fun `startup timeout emits Sin fuentes disponibles after 60 seconds and stops engine`() = runTest {
+    fun `peers=0 grace window runs 60s, does one silent auto-restart, then emits NO_PEERS and stops engine`() = runTest {
         val fakeEngine = FakeTorrentEngine()
         val coordinator = TorrentPlaybackCoordinator(engine = fakeEngine, scope = this)
 
@@ -228,6 +245,7 @@ class TorrentEngineAndCoordinatorTest {
             fileIdx = null,
             config = TorrentStartConfig(
                 startupTimeoutMs = 60_000L,
+                peersGraceWindowMs = 60_000L,
                 deleteOnExit = true,
             ),
         )
@@ -236,20 +254,30 @@ class TorrentEngineAndCoordinatorTest {
         advanceTimeBy(59_000L)
         runCurrent()
         assertEquals(TorrentEngineStatus.CONNECTING, coordinator.state.value.status)
+        assertEquals(TorrentPlaybackPhase.SEARCHING_PEERS, coordinator.state.value.phase)
         assertEquals(0, fakeEngine.stopCount)
+        assertEquals(0, fakeEngine.restartCount)
 
+        // Tras los primeros 60 s con 0 pares -> 1 reinicio silencioso automático (no falla todavía)
         advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(1, fakeEngine.restartCount)
+        assertTrue(coordinator.state.value.autoRestartAttempted)
+        assertEquals(TorrentEngineStatus.CONNECTING, coordinator.state.value.status)
+
+        // Tras otros 60 s con 0 pares -> ahora sí emite NO_PEERS y detiene motor
+        advanceTimeBy(60_500L)
         runCurrent()
 
         assertEquals(TorrentEngineStatus.ERROR, coordinator.state.value.status)
-        assertEquals(TorrentErrorType.NO_SOURCES_TIMEOUT, coordinator.state.value.errorType)
-        assertEquals("Sin fuentes disponibles", coordinator.state.value.errorMessage)
+        assertEquals(TorrentErrorType.NO_PEERS, coordinator.state.value.errorType)
+        assertEquals(TorrentErrorMapper.messageFor(TorrentErrorType.NO_PEERS), coordinator.state.value.errorMessage)
         assertEquals(1, fakeEngine.stopCount)
         assertEquals(true, fakeEngine.lastStopDeleteData)
     }
 
     @Test
-    fun `reaching READY before 60 seconds cancels startup timeout`() = runTest {
+    fun `reaching READY before 60 seconds with active peers cancels startup timeout`() = runTest {
         val fakeEngine = FakeTorrentEngine()
         val coordinator = TorrentPlaybackCoordinator(engine = fakeEngine, scope = this)
 
@@ -263,6 +291,8 @@ class TorrentEngineAndCoordinatorTest {
         fakeEngine.emit(
             TorrentEngineState(
                 status = TorrentEngineStatus.READY,
+                peers = 5,
+                downloadSpeedBytesPerSec = 500L * 1024L,
                 selectedFileName = "Movie.mkv",
                 bufferedPercent = 100,
                 playableSource = FakePieceAccess(),
@@ -271,11 +301,12 @@ class TorrentEngineAndCoordinatorTest {
         )
         runCurrent()
 
-        // Avanzar mucho más allá de los 60 s no debe disparar error
+        // Avanzar mucho más allá de los 60 s con pares activos no debe disparar error
         advanceTimeBy(120_000L)
         runCurrent()
 
         assertEquals(TorrentEngineStatus.READY, coordinator.state.value.status)
+        assertEquals(TorrentPlaybackPhase.PLAYING, coordinator.state.value.phase)
         assertEquals(0, fakeEngine.stopCount)
 
         coordinator.stop()
@@ -603,7 +634,7 @@ class TorrentEngineAndCoordinatorTest {
     }
 
     @Test
-    fun `zero progress for 45s during buffering triggers DOWNLOAD_STALLED with peers`() = runTest {
+    fun `zero progress for 45s during buffering triggers DOWNLOAD_STALLED with peers when autoRestart disabled`() = runTest {
         val fakeEngine = FakeTorrentEngine()
         val coordinator = TorrentPlaybackCoordinator(engine = fakeEngine, scope = this)
 
@@ -612,6 +643,7 @@ class TorrentEngineAndCoordinatorTest {
             config = TorrentStartConfig(
                 metadataTimeoutMs = 90_000L,
                 bufferingStallTimeoutMs = 45_000L,
+                autoRestartBeforeError = false,
             ),
         )
         runCurrent()
@@ -642,12 +674,15 @@ class TorrentEngineAndCoordinatorTest {
     }
 
     @Test
-    fun `metadata timeout after 90s differentiates METADATA_TIMEOUT with peers vs NO_SOURCES_TIMEOUT with zero peers`() = runTest {
+    fun `metadata timeout differentiates METADATA_TIMEOUT with peers vs NO_PEERS with zero peers`() = runTest {
         val fakeEngineWithPeers = FakeTorrentEngine()
         val coordinatorWithPeers = TorrentPlaybackCoordinator(engine = fakeEngineWithPeers, scope = this)
         coordinatorWithPeers.start(
             magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-            config = TorrentStartConfig(metadataTimeoutMs = 90_000L),
+            config = TorrentStartConfig(
+                metadataTimeoutMs = 90_000L,
+                autoRestartBeforeError = false,
+            ),
         )
         runCurrent()
         fakeEngineWithPeers.emit(TorrentEngineState(status = TorrentEngineStatus.CONNECTING, peers = 3))
@@ -658,7 +693,7 @@ class TorrentEngineAndCoordinatorTest {
         assertEquals(TorrentEngineStatus.ERROR, coordinatorWithPeers.state.value.status)
         assertEquals(TorrentErrorType.METADATA_TIMEOUT, coordinatorWithPeers.state.value.errorType)
         assertEquals(
-            "No se pudo obtener la información del torrent (sin pares)",
+            TorrentErrorMapper.messageFor(TorrentErrorType.METADATA_TIMEOUT),
             coordinatorWithPeers.state.value.errorMessage,
         )
 
@@ -666,14 +701,21 @@ class TorrentEngineAndCoordinatorTest {
         val coordinatorNoPeers = TorrentPlaybackCoordinator(engine = fakeEngineNoPeers, scope = this)
         coordinatorNoPeers.start(
             magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-            config = TorrentStartConfig(metadataTimeoutMs = 90_000L),
+            config = TorrentStartConfig(
+                metadataTimeoutMs = 90_000L,
+                peersGraceWindowMs = 60_000L,
+                autoRestartBeforeError = false,
+            ),
         )
         runCurrent()
-        advanceTimeBy(91_000L)
+        advanceTimeBy(61_000L)
         runCurrent()
         assertEquals(TorrentEngineStatus.ERROR, coordinatorNoPeers.state.value.status)
-        assertEquals(TorrentErrorType.NO_SOURCES_TIMEOUT, coordinatorNoPeers.state.value.errorType)
-        assertEquals("Sin fuentes disponibles", coordinatorNoPeers.state.value.errorMessage)
+        assertEquals(TorrentErrorType.NO_PEERS, coordinatorNoPeers.state.value.errorType)
+        assertEquals(
+            TorrentErrorMapper.messageFor(TorrentErrorType.NO_PEERS),
+            coordinatorNoPeers.state.value.errorMessage,
+        )
     }
 
     @Test
@@ -682,7 +724,14 @@ class TorrentEngineAndCoordinatorTest {
         val coordinator = TorrentPlaybackCoordinator(engine = fakeEngine, scope = this)
         val magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
 
-        coordinator.start(magnet = magnet, config = TorrentStartConfig(metadataTimeoutMs = 10_000L))
+        coordinator.start(
+            magnet = magnet,
+            config = TorrentStartConfig(
+                metadataTimeoutMs = 10_000L,
+                peersGraceWindowMs = 10_000L,
+                autoRestartBeforeError = false,
+            ),
+        )
         runCurrent()
         advanceTimeBy(11_000L)
         runCurrent()
@@ -703,6 +752,8 @@ class TorrentEngineAndCoordinatorTest {
         fakeEngine.emit(
             TorrentEngineState(
                 status = TorrentEngineStatus.READY,
+                peers = 4,
+                downloadSpeedBytesPerSec = 400L * 1024L,
                 selectedFileName = "Recovered.mkv",
                 bufferedPercent = 100,
                 playableSource = FakePieceAccess(),
@@ -796,6 +847,7 @@ class TorrentEngineAndCoordinatorTest {
             config = TorrentStartConfig(
                 metadataTimeoutMs = 90_000L,
                 bufferingStallTimeoutMs = 45_000L,
+                autoRestartBeforeError = false,
             ),
         )
         runCurrent()

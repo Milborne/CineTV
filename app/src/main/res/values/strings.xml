@@ -692,4 +692,20 @@
     <string name="livetv_search_type_to_search">Escribe el nombre de un canal o categoría para buscar.</string>
     <string name="cd_livetv_search_close">Cerrar buscador</string>
     <string name="cd_livetv_search_only_category">Limitar búsqueda a la categoría seleccionada</string>
+
+    <!-- Diagnóstico persistente, descubrimiento de pares y recuperación torrent -->
+    <string name="torrent_status_connecting_dht">Conectando a DHT… (DHT: %1$d nodos)</string>
+    <string name="torrent_status_searching_peers_detail">Buscando pares… (DHT: %1$d nodos, trackers: %2$d/%3$d)</string>
+    <string name="torrent_status_countdown">Buscando fuentes (%1$d s)</string>
+    <string name="torrent_status_no_connection">Sin conexión</string>
+    <string name="torrent_status_no_connection_subtitle">Esperando red para reanudar automáticamente…</string>
+    <string name="torrent_status_mid_playback_rebuffering">Reconectando pares… (DHT: %1$d nodos, trackers: %2$d/%3$d)</string>
+    <string name="torrent_stats_dht">DHT: %1$d</string>
+    <string name="torrent_stats_trackers">Trackers: %1$d/%2$d</string>
+    <string name="player_error_view_log">Ver registro</string>
+    <string name="player_error_hide_log">Ocultar registro</string>
+    <string name="player_error_log_title">Registro reciente del motor torrent (últimas %1$d líneas)</string>
+    <string name="player_error_log_empty">Sin entradas registradas.</string>
+    <string name="player_error_log_scroll_hint">▲ ▼ Desplazar líneas • Atrás Cerrar registro</string>
+    <string name="diagnostics_section_torrent_log">Registro del motor torrent (últimas 300 líneas)</string>
 </resources>

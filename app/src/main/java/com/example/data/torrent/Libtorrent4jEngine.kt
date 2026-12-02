@@ -1,11 +1,15 @@
 package com.example.data.torrent
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.util.Log
 import com.example.data.diagnostics.BreadcrumbLogger
 import com.example.data.diagnostics.BreadcrumbStore
+import com.example.data.diagnostics.TorrentDiagnosticsLog
 import java.io.File
+import java.io.FileOutputStream
 import java.util.BitSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,26 +50,35 @@ import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
 import org.libtorrent4j.alerts.MetadataReceivedAlert
 import org.libtorrent4j.alerts.PieceFinishedAlert
+import org.libtorrent4j.alerts.StateChangedAlert
 import org.libtorrent4j.alerts.TorrentAlert
 import org.libtorrent4j.alerts.TorrentErrorAlert
+import org.libtorrent4j.alerts.TrackerErrorAlert
+import org.libtorrent4j.alerts.TrackerReplyAlert
+import org.libtorrent4j.alerts.TrackerWarningAlert
 import org.libtorrent4j.swig.add_torrent_params
 import org.libtorrent4j.swig.error_code
 import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.storage_mode_t
+import org.libtorrent4j.swig.string_int_pair
 
 /**
  * Implementación concreta de [TorrentEngine] basada en `libtorrent4j` (v2.1.0-38).
  *
- * Garantías de estabilidad y concurrencia:
- * - Todas las llamadas a `SessionManager` y `TorrentHandle` se ejecutan exclusivamente en un
- *   único hilo dedicado en segundo plano (`CineTV-TorrentEngine`), nunca en el hilo principal ni
- *   desde el hilo lector de Media3 (`TorrentDataSource`).
- * - `start()` y `stop()` son no bloqueantes, idempotentes y seguros ante cancelaciones en vuelo
- *   (por ejemplo al pulsar Atrás o dispararse el timeout de 60 s durante el arranque).
- * - Usa POSIX Disk I/O (`SessionParams.setPosixDiskIO()`) y ajustes mínimos validados de
- *   libtorrent 2.1 para dispositivos Android TV Box de 1 GB de RAM.
- * - Todos los callbacks nativos de alertas están encapsulados en `try/catch(Throwable)`.
- * - Nunca registra en Logcat enlaces magnet, infohashes, trackers ni URLs de stream.
+ * Garantías de fiabilidad y memoria para Android TV Box (1 GB RAM):
+ * - **Sesión persistente**: mantiene un único `SessionManager` vivo durante el ciclo de vida del
+ *   proceso (nunca se destruye al cerrar el reproductor; solo se elimina el `TorrentHandle`).
+ *   Persiste y restaura la tabla de enrutamiento DHT en disco para acelerar el bootstrap.
+ * - **Libera recursos bajo presión**: en `onTrimMemory` (cuando no hay descarga activa) guarda el
+ *   estado DHT y detiene el `SessionManager` para devolver RAM nativa al sistema.
+ * - **Conservación de piezas**: reutiliza la carpeta determinista `session_hash_<infoHash>` entre
+ *   reintentos y reaperturas respetando el ajuste `deleteOnExit`.
+ * - **Descubrimiento completo**: combina trackers del stream + respaldo UDP público deduplicado,
+ *   nodos `dht:` del stream, bootstrap DHT, LSD, UPnP, NAT-PMP e IPv4+IPv6.
+ * - **Red y energía**: mantiene `WifiLock`, `PARTIAL_WAKE_LOCK` y `ConnectivityManager.NetworkCallback`
+ *   únicamente mientras un torrent está activo.
+ * - **Diagnóstico persistente**: registra en [TorrentDiagnosticsLog] eventos de sesión, DHT,
+ *   resultados por tracker, metadatos, progreso, memoria cada 10 s y cambios de red.
  */
 class Libtorrent4jEngine(
     context: Context,
@@ -103,9 +116,17 @@ class Libtorrent4jEngine(
     private val pieceCondition = pieceLock.newCondition()
     private val completedPieces = BitSet()
     private val sessionGeneration = AtomicLong(0L)
+    private val activeAlertGeneration = AtomicLong(0L)
     private val operationMutex = Mutex()
     private val stopInProgress = AtomicBoolean(false)
     private val activeStartJob = AtomicReference<Job?>(null)
+    private val trackerOutcomes = ConcurrentHashMap<String, TrackerStatus>()
+
+    private val systemResources = TorrentSystemResources(appContext) { isLost ->
+        engineScope.launch {
+            handleNetworkLostChangedOnEngineThread(isLost)
+        }
+    }
 
     // Estado interno manipulado exclusivamente en `engineDispatcher`
     private var sessionManager: SessionManager? = null
@@ -124,6 +145,7 @@ class Libtorrent4jEngine(
     private var activePieceAccess: LiveTorrentPieceAccess? = null
     private var pendingMagnetInput: TorrentInput.Magnet? = null
     private var retriedDuplicateForGeneration: Boolean = false
+    private var forceAnnounceOnAddTorrent: Boolean = false
     private var isPlayerReadyEmitted: Boolean = false
     private var headReadyAtMs: Long = 0L
     private var lastWindowStartPiece: Int = -1
@@ -132,20 +154,61 @@ class Libtorrent4jEngine(
     private var loggedPieceFinishedCount: Int = 0
     private var peakDownloadedBytes: Long = 0L
     private var peakWireDownloadedBytes: Long = 0L
+    private var lastLoggedDhtNodes: Int = -1
+    private var lastSessionStateSavedAtMs: Long = 0L
+    private var isLowMemoryFlag: Boolean = false
 
     @Volatile
     private var isWaitingForSeekPieces: Boolean = false
+
+    private enum class TrackerStatus {
+        PENDING,
+        OK,
+        FAILED,
+    }
 
     override fun start(
         magnet: String,
         fileIdx: Int?,
         config: TorrentStartConfig,
     ) {
+        launchStartOrRestart(
+            magnet = magnet,
+            fileIdx = fileIdx,
+            config = config,
+            isCleanRestart = false,
+        )
+    }
+
+    override fun restart(
+        magnet: String,
+        fileIdx: Int?,
+        config: TorrentStartConfig,
+    ) {
+        TorrentDiagnosticsLog.logEvent("ENGINE", "clean_restart requested (remove handle + re-add + reannounce)")
+        launchStartOrRestart(
+            magnet = magnet,
+            fileIdx = fileIdx,
+            config = config,
+            isCleanRestart = true,
+        )
+    }
+
+    private fun launchStartOrRestart(
+        magnet: String,
+        fileIdx: Int?,
+        config: TorrentStartConfig,
+        isCleanRestart: Boolean,
+    ) {
         val nextGen = sessionGeneration.incrementAndGet()
+        activeAlertGeneration.set(nextGen)
         val waitingForPendingStop = stopInProgress.get()
         wakePieceWaiters()
         activeStartJob.getAndSet(null)?.cancel()
-        _state.value = TorrentEngineState(status = TorrentEngineStatus.CHECKING_RESOURCES)
+        _state.value = TorrentEngineState(
+            status = TorrentEngineStatus.CHECKING_RESOURCES,
+            phase = TorrentPlaybackPhase.CONNECTING_DHT,
+        )
 
         val job = engineScope.launch {
             if (waitingForPendingStop || stopInProgress.get()) {
@@ -158,10 +221,19 @@ class Libtorrent4jEngine(
                     rawSource = magnet,
                     explicitFileIdx = fileIdx,
                     config = config,
+                    isCleanRestart = isCleanRestart,
                 )
             }
         }
         activeStartJob.set(job)
+    }
+
+    override fun forceReannounce() {
+        val currentGen = sessionGeneration.get()
+        engineScope.launch {
+            if (!isGenerationActive(currentGen)) return@launch
+            forceReannounceOnEngineThread(reason = "requested")
+        }
     }
 
     override fun pause() {
@@ -173,6 +245,7 @@ class Libtorrent4jEngine(
                 BreadcrumbLogger.log("lt_handle_pause_begin")
                 handle.pause()
                 BreadcrumbLogger.log("lt_handle_pause_ok")
+                TorrentDiagnosticsLog.logEvent("ENGINE", "handle paused")
             }
         }
     }
@@ -186,6 +259,7 @@ class Libtorrent4jEngine(
                 BreadcrumbLogger.log("lt_handle_resume_begin")
                 handle.resume()
                 BreadcrumbLogger.log("lt_handle_resume_ok")
+                TorrentDiagnosticsLog.logEvent("ENGINE", "handle resumed")
             }
         }
     }
@@ -203,6 +277,7 @@ class Libtorrent4jEngine(
 
     override fun stop(deleteData: Boolean) {
         val stopGen = sessionGeneration.incrementAndGet()
+        activeAlertGeneration.set(0L)
         stopInProgress.set(true)
         wakePieceWaiters()
         activeStartJob.getAndSet(null)?.cancel()
@@ -211,7 +286,7 @@ class Libtorrent4jEngine(
         engineScope.launch {
             operationMutex.withMutexLock {
                 try {
-                    teardownSessionOnEngineThread(
+                    removeActiveTorrentOnEngineThread(
                         deleteData = deleteData,
                         resetState = sessionGeneration.get() == stopGen,
                         logStopLifecycle = true,
@@ -223,14 +298,31 @@ class Libtorrent4jEngine(
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+            level != ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            return
+        }
+        engineScope.launch {
+            operationMutex.withMutexLock {
+                // Solo destruir la sesión persistente si NO hay un torrent activo en primer plano.
+                if (torrentHandle == null && sessionManager != null) {
+                    shutdownSessionOnEngineThread(reason = "trim_memory_$level")
+                }
+            }
+        }
+    }
+
     override suspend fun clearCache(): Long = withContext(engineDispatcher) {
         sessionGeneration.incrementAndGet()
+        activeAlertGeneration.set(0L)
         stopInProgress.set(true)
         wakePieceWaiters()
         activeStartJob.getAndSet(null)?.cancel()
         operationMutex.withMutexLock {
             try {
-                teardownSessionOnEngineThread(
+                removeActiveTorrentOnEngineThread(
                     deleteData = true,
                     resetState = true,
                     logStopLifecycle = true,
@@ -249,19 +341,24 @@ class Libtorrent4jEngine(
     }
 
     private fun isGenerationActive(generation: Long): Boolean =
-        sessionGeneration.get() == generation
+        generation > 0L && sessionGeneration.get() == generation
 
-    private fun teardownSessionOnEngineThread(
+    /**
+     * Retira ÚNICAMENTE el handle del torrent activo, guarda el estado DHT en disco y libera los
+     * locks de energía/red. Mantiene vivo [sessionManager] para arranques instantáneos siguientes.
+     */
+    private fun removeActiveTorrentOnEngineThread(
         deleteData: Boolean,
         resetState: Boolean,
         logStopLifecycle: Boolean = true,
     ) {
-        BreadcrumbLogger.log("teardown_begin", "deleteData=$deleteData")
+        BreadcrumbLogger.log("teardown_begin", "deleteData=$deleteData keepSession=true")
         if (logStopLifecycle) {
             BreadcrumbLogger.log("stop_begin", "deleteData=$deleteData")
         }
         monitorJob?.cancel()
         monitorJob = null
+        systemResources.release()
 
         pieceLock.withLock {
             completedPieces.clear()
@@ -270,14 +367,11 @@ class Libtorrent4jEngine(
 
         val manager = sessionManager
         val handle = torrentHandle
-        val listener = alertListener
         val dir = sessionDir
         val maxCacheBytes = activeConfig.maxCacheBytes
 
-        sessionManager = null
         torrentHandle = null
         metadataSnapshot = null
-        alertListener = null
         activePieceAccess = null
         selectedFile = null
         sessionDir = null
@@ -285,6 +379,7 @@ class Libtorrent4jEngine(
         preferredFileIndex = null
         pendingMagnetInput = null
         retriedDuplicateForGeneration = false
+        forceAnnounceOnAddTorrent = false
         isPlayerReadyEmitted = false
         isWaitingForSeekPieces = false
         headReadyAtMs = 0L
@@ -293,15 +388,9 @@ class Libtorrent4jEngine(
         loggedPieceFinishedCount = 0
         peakDownloadedBytes = 0L
         peakWireDownloadedBytes = 0L
+        trackerOutcomes.clear()
 
         if (manager != null) {
-            runCatching {
-                if (listener != null) {
-                    BreadcrumbLogger.log("lt_remove_listener_begin")
-                    manager.removeListener(listener)
-                    BreadcrumbLogger.log("lt_remove_listener_ok")
-                }
-            }
             runCatching {
                 if (handle != null && handle.isValid) {
                     BreadcrumbLogger.log("remove_torrent_begin", "deleteData=$deleteData")
@@ -311,13 +400,10 @@ class Libtorrent4jEngine(
                         manager.remove(handle)
                     }
                     BreadcrumbLogger.log("remove_torrent_ok")
+                    TorrentDiagnosticsLog.logEvent("ENGINE", "torrent_handle removed deleteData=$deleteData (session kept alive)")
                 }
             }
-            runCatching {
-                BreadcrumbLogger.log("lt_session_stop_begin")
-                manager.stop()
-                BreadcrumbLogger.log("lt_session_stop_ok")
-            }
+            saveSessionStateOnEngineThread(manager, force = true)
         }
 
         runCatching {
@@ -341,29 +427,189 @@ class Libtorrent4jEngine(
         }
     }
 
+    /**
+     * Cierra completamente [sessionManager] solo bajo presión severa de memoria (`onTrimMemory`)
+     * cuando no hay reproducción activa. Guarda el estado DHT antes de detener.
+     */
+    private fun shutdownSessionOnEngineThread(reason: String) {
+        val manager = sessionManager ?: return
+        val listener = alertListener
+        saveSessionStateOnEngineThread(manager, force = true)
+        sessionManager = null
+        alertListener = null
+        runCatching {
+            if (listener != null) {
+                BreadcrumbLogger.log("lt_remove_listener_begin")
+                manager.removeListener(listener)
+                BreadcrumbLogger.log("lt_remove_listener_ok")
+            }
+        }
+        runCatching {
+            BreadcrumbLogger.log("lt_session_stop_begin")
+            manager.stop()
+            BreadcrumbLogger.log("lt_session_stop_ok")
+        }
+        TorrentDiagnosticsLog.logSessionStop(reason)
+    }
+
+    private fun sessionStateFile(): File =
+        File(File(appContext.filesDir, BreadcrumbStore.DIAGNOSTICS_DIR_NAME), SESSION_STATE_FILE_NAME)
+
+    private fun loadSavedSessionStateBytes(): ByteArray? = runCatching {
+        val file = sessionStateFile()
+        if (!file.exists() || file.length() <= 0L || file.length() > MAX_SESSION_STATE_BYTES) {
+            return@runCatching null
+        }
+        file.readBytes()
+    }.getOrNull()
+
+    private fun saveSessionStateOnEngineThread(manager: SessionManager, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastSessionStateSavedAtMs) < SESSION_STATE_SAVE_INTERVAL_MS) return
+        runCatching {
+            if (!manager.isRunning) return
+            val bytes = manager.saveState() ?: return
+            if (bytes.isEmpty() || bytes.size > MAX_SESSION_STATE_BYTES) return
+            val file = sessionStateFile()
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            val tmp = File(file.parentFile, "$SESSION_STATE_FILE_NAME.tmp")
+            FileOutputStream(tmp, false).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+            if (!tmp.renameTo(file)) {
+                FileOutputStream(file, false).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                tmp.delete()
+            }
+            lastSessionStateSavedAtMs = now
+        }
+    }
+
+    private fun ensureSessionManagerStartedOnEngineThread(config: TorrentStartConfig): SessionManager {
+        val existing = sessionManager
+        if (existing != null && runCatching { existing.isRunning }.getOrDefault(false)) {
+            val pack = activeProfile.toSettingsPack(
+                downloadLimitBytesPerSec = config.downloadLimitBytesPerSec,
+                uploadLimitBytesPerSec = config.uploadLimitBytesPerSec,
+                disableUpload = config.disableUpload,
+            )
+            runCatching { existing.applySettings(pack) }
+            val currentDht = runCatching { existing.dhtNodes().toInt() }.getOrDefault(0)
+            TorrentDiagnosticsLog.logEvent("SESSION", "reused alive session dht=$currentDht")
+            return existing
+        }
+
+        // Si había una instancia muerta, limpiarla antes de crear una nueva.
+        if (existing != null) {
+            runCatching { alertListener?.let { existing.removeListener(it) } }
+            runCatching { existing.stop() }
+            sessionManager = null
+            alertListener = null
+        }
+
+        BreadcrumbLogger.log("session_create_begin")
+        val manager = SessionManager()
+        BreadcrumbLogger.log("session_create_ok")
+
+        val savedBytes = loadSavedSessionStateBytes()
+        BreadcrumbLogger.log("settings_apply_begin")
+        val params = activeProfile.createSessionParams(
+            downloadLimitBytesPerSec = config.downloadLimitBytesPerSec,
+            uploadLimitBytesPerSec = config.uploadLimitBytesPerSec,
+            disableUpload = config.disableUpload,
+            savedSessionState = savedBytes,
+        )
+        BreadcrumbLogger.log("settings_apply_ok")
+
+        val listener = createPersistentAlertListener()
+        sessionManager = manager
+        alertListener = listener
+
+        BreadcrumbLogger.log("alert_listener_register_begin")
+        manager.addListener(listener)
+        BreadcrumbLogger.log("alert_listener_registered")
+
+        BreadcrumbLogger.log("lt_session_start_begin")
+        manager.start(params)
+        BreadcrumbLogger.log("lt_session_start_ok")
+
+        // Aplicar siempre el SettingsPack actualizado sobre el estado restaurado (DHT bootstrap,
+        // listen_interfaces dual-stack, LSD/UPnP/NAT-PMP, mínimo de subida y límites 1 GB).
+        val freshPack = activeProfile.toSettingsPack(
+            downloadLimitBytesPerSec = config.downloadLimitBytesPerSec,
+            uploadLimitBytesPerSec = config.uploadLimitBytesPerSec,
+            disableUpload = config.disableUpload,
+        )
+        runCatching { manager.applySettings(freshPack) }
+
+        // Reforzar explícitamente nodos bootstrap DHT en la sesión recién arrancada.
+        seedDhtBootstrapNodesOnEngineThread(manager, TorrentMemoryProfile.DHT_BOOTSTRAP_NODES_LIST)
+
+        TorrentDiagnosticsLog.logSessionStart(
+            restoredStateBytes = savedBytes?.size ?: 0,
+            dhtBootstrapCount = TorrentMemoryProfile.DHT_BOOTSTRAP_NODES_LIST.size,
+            listenInterfaces = TorrentMemoryProfile.LISTEN_INTERFACES_DUAL_STACK,
+        )
+        return manager
+    }
+
+    private fun seedDhtBootstrapNodesOnEngineThread(manager: SessionManager, nodes: List<String>) {
+        val swigSession = runCatching { manager.swig() }.getOrNull() ?: return
+        for (raw in nodes) {
+            val clean = TorrentSourceParser.sanitizeDhtNode(raw) ?: continue
+            val lastColon = clean.lastIndexOf(':')
+            if (lastColon <= 0) continue
+            val host = clean.substring(0, lastColon).removePrefix("[").removeSuffix("]")
+            val port = clean.substring(lastColon + 1).toIntOrNull() ?: continue
+            runCatching {
+                swigSession.add_dht_node(string_int_pair(host, port))
+            }
+        }
+    }
+
     private suspend fun startOnEngineThread(
         generation: Long,
         rawSource: String,
         explicitFileIdx: Int?,
         config: TorrentStartConfig,
+        isCleanRestart: Boolean,
     ) {
         try {
-            // 1. Limpiar cualquier sesión anterior de forma segura en el mismo hilo del motor.
-            teardownSessionOnEngineThread(
-                deleteData = activeConfig.deleteOnExit,
+            // 1. Retirar el handle anterior sin destruir la sesión persistente.
+            //    En reinicio limpio (Reintentar o auto-restart) NUNCA borramos piezas ya descargadas.
+            val deletePreviousData = if (isCleanRestart) false else false
+            removeActiveTorrentOnEngineThread(
+                deleteData = deletePreviousData,
                 resetState = false,
                 logStopLifecycle = false,
             )
             if (!isGenerationActive(generation)) return
 
+            if (isCleanRestart) {
+                // Breve pausa para permitir que libtorrent complete la retirada del handle previo
+                // antes de re-añadir el mismo infoHash con estado fresco.
+                delay(CLEAN_RESTART_HANDLE_SETTLE_MS)
+                if (!isGenerationActive(generation)) return
+            }
+
             BreadcrumbLogger.log(
                 BreadcrumbStore.STEP_ENGINE_START_BEGIN,
-                "gen=$generation hasFileIdx=${explicitFileIdx != null} lowMem=${config.lowMemoryMode}",
+                "gen=$generation restart=$isCleanRestart hasFileIdx=${explicitFileIdx != null} lowMem=${config.lowMemoryMode}",
             )
 
             activeConfig = config
             preferredFileIndex = explicitFileIdx
-            _state.value = TorrentEngineState(status = TorrentEngineStatus.CHECKING_RESOURCES)
+            forceAnnounceOnAddTorrent = isCleanRestart
+            _state.value = TorrentEngineState(
+                status = TorrentEngineStatus.CHECKING_RESOURCES,
+                phase = TorrentPlaybackPhase.CONNECTING_DHT,
+            )
 
             // 2. Validar enlace magnet o URL .torrent antes de tocar la librería nativa.
             val parsed = TorrentSourceParser.parse(rawSource)
@@ -425,8 +671,9 @@ class Libtorrent4jEngine(
                 preferredFileIndex = explicitFileIdx
             }
 
-            // 5. Verificar que `cacheDir/torrents` exista y sea escribible antes de añadir el torrent.
-            val dirToken = if (input is TorrentInput.Magnet && !config.deleteOnExit) {
+            // 5. Usar carpeta determinista por infoHash para conservar piezas descargadas al
+            //    reintentar o reabrir el mismo torrent (se borra al salir solo si deleteOnExit=true).
+            val dirToken = if (input is TorrentInput.Magnet) {
                 "hash_${input.infoHashHex}"
             } else {
                 "gen_$generation"
@@ -460,14 +707,24 @@ class Libtorrent4jEngine(
             }
 
             if (!isGenerationActive(generation)) {
-                teardownSessionOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
+                removeActiveTorrentOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
                 return
             }
 
+            // Adquirir WifiLock, WakeLock parcial y NetworkCallback solo mientras el torrent está activo.
+            systemResources.acquire()
+
+            // Capturar instantánea inicial de memoria en el diagnóstico.
+            val initialMem = TorrentDiagnosticsLog.logMemorySnapshot(appContext)
+            isLowMemoryFlag = initialMem.lowMemory
+
             _state.value = TorrentEngineState(
                 status = TorrentEngineStatus.CONNECTING,
+                phase = TorrentPlaybackPhase.CONNECTING_DHT,
                 title = displayName,
                 infoHashHex = activeInfoHashHex.takeIf { it.isNotBlank() },
+                isNetworkLost = systemResources.isNetworkCurrentlyLost(),
+                isLowMemory = isLowMemoryFlag,
             )
 
             // 6. Descargar archivo .torrent si la fuente es una URL HTTP(S).
@@ -475,7 +732,7 @@ class Libtorrent4jEngine(
                 BreadcrumbLogger.log("torrent_file_download_begin")
                 val download = TorrentFileDownloader.downloadTorrentBytes(input.url, networkDispatcher)
                 if (!isGenerationActive(generation)) {
-                    teardownSessionOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
+                    removeActiveTorrentOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
                     return
                 }
                 download.getOrElse { error ->
@@ -499,37 +756,15 @@ class Libtorrent4jEngine(
             }
 
             if (!isGenerationActive(generation)) {
-                teardownSessionOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
+                removeActiveTorrentOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
                 return
             }
 
-            // 7. Inicializar SessionManager con POSIX Disk I/O y ajustes mínimos de libtorrent 2.1.
-            BreadcrumbLogger.log("session_create_begin")
-            val manager = SessionManager()
-            BreadcrumbLogger.log("session_create_ok")
-
-            BreadcrumbLogger.log("settings_apply_begin")
-            val params = activeProfile.createSessionParams(
-                downloadLimitBytesPerSec = config.downloadLimitBytesPerSec,
-                uploadLimitBytesPerSec = config.uploadLimitBytesPerSec,
-                disableUpload = config.disableUpload,
-            )
-            BreadcrumbLogger.log("settings_apply_ok")
-
-            val listener = createAlertListener(generation)
-            sessionManager = manager
-            alertListener = listener
-
-            BreadcrumbLogger.log("alert_listener_register_begin")
-            manager.addListener(listener)
-            BreadcrumbLogger.log("alert_listener_registered")
-
-            BreadcrumbLogger.log("lt_session_start_begin")
-            manager.start(params)
-            BreadcrumbLogger.log("lt_session_start_ok")
+            // 7. Reutilizar o iniciar la sesión persistente de libtorrent con estado DHT restaurado.
+            val manager = ensureSessionManagerStartedOnEngineThread(config)
 
             if (!isGenerationActive(generation)) {
-                teardownSessionOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
+                removeActiveTorrentOnEngineThread(deleteData = config.deleteOnExit, resetState = false)
                 return
             }
 
@@ -564,6 +799,41 @@ class Libtorrent4jEngine(
             val (type, message) = TorrentErrorMapper.mapThrowable(error)
             emitErrorOnEngineThread(generation, type, message)
         }
+    }
+
+    private fun handleNetworkLostChangedOnEngineThread(isLost: Boolean) {
+        val current = _state.value
+        if (current.status == TorrentEngineStatus.IDLE || current.status == TorrentEngineStatus.ERROR) {
+            return
+        }
+        _state.update { it.copy(isNetworkLost = isLost) }
+        if (!isLost) {
+            val handle = torrentHandle?.takeIf { runCatching { it.isValid }.getOrDefault(false) }
+            if (handle != null) {
+                runCatching { handle.resume() }
+                forceReannounceOnEngineThread(reason = "network_regained")
+            }
+        }
+    }
+
+    private fun forceReannounceOnEngineThread(reason: String) {
+        val handle = torrentHandle?.takeIf { runCatching { it.isValid }.getOrDefault(false) } ?: return
+        runCatching {
+            handle.swig().force_reannounce()
+        }
+        runCatching {
+            handle.swig().force_dht_announce()
+        }
+        val manager = sessionManager
+        val dhtNodes = runCatching { manager?.dhtNodes()?.toInt() ?: 0 }.getOrDefault(0)
+        if (manager != null && dhtNodes == 0) {
+            seedDhtBootstrapNodesOnEngineThread(manager, TorrentMemoryProfile.DHT_BOOTSTRAP_NODES_LIST)
+        }
+        val counts = snapshotTrackerCounts()
+        TorrentDiagnosticsLog.logEvent(
+            "REANNOUNCE",
+            "force_reannounce+dht reason=$reason dht=$dhtNodes trk=${counts.working}/${counts.total}",
+        )
     }
 
     private fun removeExistingHandleIfDuplicateOnEngineThread(
@@ -606,6 +876,11 @@ class Libtorrent4jEngine(
             return
         }
         removeExistingHandleIfDuplicateOnEngineThread(manager, snapshot.infoHashHex, deleteData = false)
+        trackerOutcomes.clear()
+        for (fallback in TorrentTrackerMerger.FALLBACK_PUBLIC_UDP_TRACKERS) {
+            trackerOutcomes[TorrentTrackerMerger.extractTrackerHost(fallback)] = TrackerStatus.PENDING
+        }
+
         val initialPriorities = Priority.array(Priority.IGNORE, snapshot.numFiles)
         val flags = TorrentFlags.SEQUENTIAL_DOWNLOAD
         BreadcrumbLogger.log("lt_manager_download_begin", "files=${snapshot.numFiles}")
@@ -622,6 +897,12 @@ class Libtorrent4jEngine(
                 handle.swig().set_max_connections(activeProfile.maxConnectionsPerTorrent)
                 BreadcrumbLogger.log("lt_set_max_connections_ok")
             }
+            for (fallback in TorrentTrackerMerger.FALLBACK_PUBLIC_UDP_TRACKERS) {
+                runCatching { handle.addTracker(org.libtorrent4j.AnnounceEntry(fallback)) }
+            }
+            if (forceAnnounceOnAddTorrent) {
+                forceReannounceOnEngineThread(reason = "clean_restart_torrent_info")
+            }
             onMetadataReadyOnEngineThread(generation, snapshot, handle)
         }
     }
@@ -635,10 +916,29 @@ class Libtorrent4jEngine(
         BreadcrumbLogger.log("add_torrent_begin", "kind=magnet")
         pendingMagnetInput = magnet
         removeExistingHandleIfDuplicateOnEngineThread(manager, magnet.infoHashHex, deleteData = false)
+
+        val mergedTrackers = TorrentTrackerMerger.mergeTrackers(
+            primaryTrackers = magnet.trackers,
+            fallbackTrackers = TorrentTrackerMerger.FALLBACK_PUBLIC_UDP_TRACKERS,
+        )
+        trackerOutcomes.clear()
+        for (trackerUrl in mergedTrackers) {
+            trackerOutcomes[TorrentTrackerMerger.extractTrackerHost(trackerUrl)] = TrackerStatus.PENDING
+        }
+
+        if (magnet.dhtNodes.isNotEmpty()) {
+            seedDhtBootstrapNodesOnEngineThread(manager, magnet.dhtNodes)
+        }
+
         val canonicalMagnet = TorrentSourceParser.buildCanonicalMagnetUri(
             magnet = magnet,
-            fallbackTrackers = FALLBACK_PUBLIC_TRACKERS,
+            fallbackTrackers = TorrentTrackerMerger.FALLBACK_PUBLIC_UDP_TRACKERS,
         )
+        TorrentDiagnosticsLog.logEvent(
+            "TORRENT",
+            "add_magnet trackers=${mergedTrackers.size} (stream=${magnet.trackers.size}) dhtHints=${magnet.dhtNodes.size}",
+        )
+
         BreadcrumbLogger.log("lt_parse_magnet_uri_begin")
         val ec = error_code()
         val atp: add_torrent_params = libtorrent.parse_magnet_uri(canonicalMagnet, ec)
@@ -670,7 +970,7 @@ class Libtorrent4jEngine(
         return true
     }
 
-    private fun createAlertListener(generation: Long): AlertListener = object : AlertListener {
+    private fun createPersistentAlertListener(): AlertListener = object : AlertListener {
         override fun types(): IntArray {
             return try {
                 intArrayOf(
@@ -678,6 +978,10 @@ class Libtorrent4jEngine(
                     AlertType.METADATA_RECEIVED.swig(),
                     AlertType.PIECE_FINISHED.swig(),
                     AlertType.TORRENT_ERROR.swig(),
+                    AlertType.TRACKER_REPLY.swig(),
+                    AlertType.TRACKER_ERROR.swig(),
+                    AlertType.TRACKER_WARNING.swig(),
+                    AlertType.STATE_CHANGED.swig(),
                 )
             } catch (error: Throwable) {
                 Log.e(LOG_TAG, "Error registrando tipos de alerta (${error::class.java.simpleName})")
@@ -688,6 +992,7 @@ class Libtorrent4jEngine(
         override fun alert(alert: Alert<*>) {
             // Todo callback invocado desde el hilo nativo/alertas debe quedar blindado con try/catch(Throwable).
             try {
+                val generation = activeAlertGeneration.get()
                 if (!isGenerationActive(generation)) return
                 when (alert.type()) {
                     AlertType.ADD_TORRENT -> {
@@ -695,8 +1000,7 @@ class Libtorrent4jEngine(
                         val addAlert = alert as? AddTorrentAlert ?: return
                         // Extraer ÚNICAMENTE valores JVM inmutables de forma síncrona mientras el
                         // búfer nativo de alertas sigue vivo. Nunca pasar `addAlert.handle()` fuera
-                        // de este callback (su puntero SWIG es no-propietario y se libera en el
-                        // siguiente `pop_alerts()`).
+                        // de este callback.
                         val err = runCatching { addAlert.error() }.getOrNull()
                         val hasError = err?.isError == true
                         val errCode = err?.value ?: 0
@@ -743,6 +1047,61 @@ class Libtorrent4jEngine(
                         }
                     }
 
+                    AlertType.TRACKER_REPLY -> {
+                        val replyAlert = alert as? TrackerReplyAlert ?: return
+                        val trackerUrl = runCatching { replyAlert.trackerUrl().orEmpty() }.getOrDefault("")
+                        val numPeers = runCatching { replyAlert.numPeers() }.getOrDefault(0)
+                        val host = TorrentTrackerMerger.extractTrackerHost(trackerUrl)
+                        if (host.isNotBlank()) {
+                            trackerOutcomes[host] = TrackerStatus.OK
+                            TorrentDiagnosticsLog.logTrackerResult(host, "ok", "peers=$numPeers")
+                        }
+                    }
+
+                    AlertType.TRACKER_ERROR -> {
+                        val errAlert = alert as? TrackerErrorAlert ?: return
+                        val trackerUrl = runCatching { errAlert.trackerUrl().orEmpty() }.getOrDefault("")
+                        val errCode = runCatching { errAlert.error()?.value ?: 0 }.getOrDefault(0)
+                        val errMsg = runCatching {
+                            errAlert.errorMessage()?.takeIf { it.isNotBlank() }
+                                ?: errAlert.error()?.message.orEmpty()
+                        }.getOrDefault("")
+                        val host = TorrentTrackerMerger.extractTrackerHost(trackerUrl)
+                        if (host.isNotBlank()) {
+                            trackerOutcomes[host] = TrackerStatus.FAILED
+                            val lower = errMsg.lowercase()
+                            val statusLabel = if (lower.contains("timed out") || lower.contains("timeout")) {
+                                "timeout"
+                            } else {
+                                "error"
+                            }
+                            TorrentDiagnosticsLog.logTrackerResult(
+                                host,
+                                statusLabel,
+                                "code=$errCode ${errMsg.take(60)}".trim(),
+                            )
+                        }
+                    }
+
+                    AlertType.TRACKER_WARNING -> {
+                        val warnAlert = alert as? TrackerWarningAlert ?: return
+                        val trackerUrl = runCatching { warnAlert.trackerUrl().orEmpty() }.getOrDefault("")
+                        val msg = runCatching { warnAlert.warningMessage().orEmpty() }.getOrDefault("")
+                        val host = TorrentTrackerMerger.extractTrackerHost(trackerUrl)
+                        if (host.isNotBlank()) {
+                            TorrentDiagnosticsLog.logTrackerResult(host, "warn", msg.take(60))
+                        }
+                    }
+
+                    AlertType.STATE_CHANGED -> {
+                        val stateAlert = alert as? StateChangedAlert ?: return
+                        val prev = runCatching { stateAlert.prevState?.name ?: "?" }.getOrDefault("?")
+                        val curr = runCatching { stateAlert.state?.name ?: "?" }.getOrDefault("?")
+                        if (prev != curr) {
+                            TorrentDiagnosticsLog.logStateChange("lt:$prev", "lt:$curr")
+                        }
+                    }
+
                     AlertType.TORRENT_ERROR -> {
                         val errAlert = alert as? TorrentErrorAlert ?: return
                         val errMsg = runCatching { errAlert.message().orEmpty().lowercase() }.getOrDefault("")
@@ -752,6 +1111,7 @@ class Libtorrent4jEngine(
                             else -> TorrentErrorType.UNKNOWN
                         }
                         BreadcrumbLogger.log("alert_torrent_error", "type=${type.name}")
+                        TorrentDiagnosticsLog.logEvent("ERROR", "torrent_error_alert type=${type.name} msg=${errMsg.take(80)}")
                         Log.w(LOG_TAG, "Error en sesión torrent: type=$type")
                         engineScope.launch {
                             emitErrorOnEngineThread(generation, type, TorrentErrorMapper.messageFor(type))
@@ -845,6 +1205,7 @@ class Libtorrent4jEngine(
                         )
                         torrentHandle = null
                         BreadcrumbLogger.log("duplicate_handled", "action=readd_fresh")
+                        TorrentDiagnosticsLog.logEvent("ENGINE", "duplicate_handle_removed -> readd_fresh")
                         addTorrentFromMagnetOnEngineThread(generation, manager, magnet, dir)
                         return
                     }
@@ -853,6 +1214,10 @@ class Libtorrent4jEngine(
                 BreadcrumbLogger.log(
                     "add_torrent_alert_error",
                     "code=${event.errorCodeValue} type=${errType.name}",
+                )
+                TorrentDiagnosticsLog.logEvent(
+                    "ERROR",
+                    "add_torrent_error code=${event.errorCodeValue} type=${errType.name} msg=${event.errorMessage.take(60)}",
                 )
                 emitErrorOnEngineThread(generation, errType, TorrentErrorMapper.messageFor(errType))
                 return
@@ -867,6 +1232,14 @@ class Libtorrent4jEngine(
                 BreadcrumbLogger.log("lt_set_max_connections_begin")
                 handle.swig().set_max_connections(activeProfile.maxConnectionsPerTorrent)
                 BreadcrumbLogger.log("lt_set_max_connections_ok")
+            }
+
+            // En reinicio limpio (o al añadir un handle fresco) forzar anuncio inmediato a trackers + DHT.
+            if (forceAnnounceOnAddTorrent) {
+                forceAnnounceOnAddTorrent = false
+                forceReannounceOnEngineThread(reason = "clean_restart_added")
+            } else {
+                runCatching { handle.swig().force_dht_announce() }
             }
 
             val snapshot = extractMetadataSnapshotFromHandle(handle, ctx = "add_torrent")
@@ -986,6 +1359,7 @@ class Libtorrent4jEngine(
                     "file_selected_none",
                     "reason=${outcome.reason} archiveOrDisc=${outcome.hasArchivesOrDiscStructure}",
                 )
+                TorrentDiagnosticsLog.logEvent("META", "no_direct_video reason=${outcome.reason}")
                 emitErrorOnEngineThread(
                     generation = generation,
                     type = TorrentErrorType.NO_DIRECT_VIDEO,
@@ -995,6 +1369,12 @@ class Libtorrent4jEngine(
             }
         }
 
+        TorrentDiagnosticsLog.logMetadataReceived(
+            files = fileCount,
+            pieces = pieceCount,
+            pieceSizeBytes = snapshot.pieceLengthBytes.toLong(),
+            selectedFileIdx = chosen.index,
+        )
         BreadcrumbLogger.log(
             "file_selected",
             "index=${chosen.index} sizeMB=${chosen.sizeBytes / (1024L * 1024L)} pieces=${chosen.firstPiece}..${chosen.lastPiece}",
@@ -1063,7 +1443,7 @@ class Libtorrent4jEngine(
         )
         activePieceAccess = pieceAccess
 
-        // Sincronizar piezas ya descargadas (p. ej. si se reutilizó caché al no borrar al salir).
+        // Sincronizar piezas ya descargadas (reutilización de caché al reabrir/reintentar).
         syncCompletedPiecesFromHandleOnEngineThread(handle, chosen.firstPiece, chosen.lastPiece)
         applySlidingPieceWindowOnEngineThread(chosen.firstPiece, force = true)
         runCatching {
@@ -1075,8 +1455,11 @@ class Libtorrent4jEngine(
         BreadcrumbLogger.log("lt_handle_status_begin", "ctx=configure")
         val status = runCatching { handle.status() }.getOrNull()
         BreadcrumbLogger.log("lt_handle_status_ok", "peers=${status?.numPeers() ?: 0}")
+        val counts = snapshotTrackerCounts()
+        val dhtNodes = readDhtNodesOnEngineThread()
         _state.value = TorrentEngineState(
             status = TorrentEngineStatus.BUFFERING,
+            phase = TorrentPlaybackPhase.BUFFERING,
             title = snapshot.name ?: chosen.name,
             selectedFileName = chosen.name,
             selectedFileIndex = chosen.index,
@@ -1088,6 +1471,13 @@ class Libtorrent4jEngine(
             pieceLengthBytes = pieceAccess.pieceLengthBytes,
             downloadSpeedBytesPerSec = status?.downloadPayloadRate()?.toLong()?.coerceAtLeast(0L) ?: 0L,
             peers = status?.numPeers() ?: 0,
+            seeds = status?.numSeeds() ?: 0,
+            dhtNodes = dhtNodes,
+            trackersWorking = counts.working,
+            trackersTotal = counts.total,
+            trackersFailed = counts.failed,
+            isNetworkLost = systemResources.isNetworkCurrentlyLost(),
+            isLowMemory = isLowMemoryFlag,
             canonicalProgressKey = TorrentSourceParser.canonicalProgressKey(activeInfoHashHex, chosen.index),
         )
         evaluateBufferingAndReadyStateOnEngineThread(generation)
@@ -1110,6 +1500,7 @@ class Libtorrent4jEngine(
         }
         BreadcrumbLogger.log("lt_have_piece_sync_ok", "found=${found.size}")
         if (found.isNotEmpty()) {
+            TorrentDiagnosticsLog.logEvent("CACHE", "reused_pieces=${found.size}")
             pieceLock.withLock {
                 for (p in found) {
                     completedPieces.set(p)
@@ -1131,12 +1522,13 @@ class Libtorrent4jEngine(
         if (!force && clampedStart == lastWindowStartPiece) return
         lastWindowStartPiece = clampedStart
 
+        val readAheadWindowBytes = activeProfile.resolveReadAheadWindowBytes(activeConfig.bufferSize)
         val plan = TorrentPiecePriorityPlanner.planForPlaybackPosition(
             firstPieceIndex = access.firstPieceIndex,
             lastPieceIndex = access.lastPieceIndex,
             pieceLengthBytes = access.pieceLengthBytes,
             targetPieceIndex = clampedStart,
-            readAheadWindowBytes = activeProfile.readAheadWindowBytes,
+            readAheadWindowBytes = readAheadWindowBytes,
             headPriorityBytes = TorrentPiecePriorityPlanner.HEAD_PRIORITY_BYTES,
             tailPriorityBytes = TorrentPiecePriorityPlanner.TAIL_PRIORITY_BYTES,
             includeInitialHeadAndTail = !isPlayerReadyEmitted || clampedStart == access.firstPieceIndex,
@@ -1145,9 +1537,8 @@ class Libtorrent4jEngine(
         runCatching {
             val priorities = Priority.array(Priority.IGNORE, totalPieces)
 
-            // Mantener el resto del archivo seleccionado en LOW (en lugar de IGNORE) para no
-            // dejar sin solicitudes a pares lentos mientras cabecera, cola y ventana siguen
-            // descargando con prioridad superior; los demás archivos del torrent siguen en IGNORE.
+            // Mantener el resto del archivo seleccionado en LOW para no dejar sin solicitudes a
+            // pares lentos mientras cabecera, cola (Cues MKV / moov MP4) y ventana avanzan con prioridad alta.
             for (p in access.firstPieceIndex..access.lastPieceIndex) {
                 if (p in priorities.indices) {
                     priorities[p] = Priority.LOW
@@ -1168,7 +1559,7 @@ class Libtorrent4jEngine(
                     }
                 }
             }
-            // Ventana secuencial desde la posición actual / destino de seek
+            // Ventana secuencial dimensionada por el ajuste BufferSize sin exceder el tope de RAM
             for (p in plan.windowPieces) {
                 if (p in priorities.indices) {
                     priorities[p] = if (p in plan.urgentPieces) Priority.TOP_PRIORITY else Priority.DEFAULT
@@ -1201,9 +1592,11 @@ class Libtorrent4jEngine(
     ) {
         monitorJob?.cancel()
         monitorJob = engineScope.launch {
+            var pollCount = 0L
             while (isGenerationActive(generation)) {
                 delay(TELEMETRY_POLL_INTERVAL_MS)
                 if (!isGenerationActive(generation)) return@launch
+                pollCount++
 
                 val currentHandle = torrentHandle
                 val shouldLogFirstPoll = !loggedFirstTelemetryStatus && currentHandle != null
@@ -1224,7 +1617,27 @@ class Libtorrent4jEngine(
                     )
                 }
                 val peers = status?.numPeers() ?: 0
+                val seeds = status?.numSeeds() ?: 0
                 val speed = status?.downloadPayloadRate()?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val dhtNodes = readDhtNodesOnEngineThread()
+                val trackerCounts = snapshotTrackerCounts()
+                val networkLost = systemResources.isNetworkCurrentlyLost()
+
+                if (dhtNodes != lastLoggedDhtNodes &&
+                    (lastLoggedDhtNodes <= 0 || kotlin.math.abs(dhtNodes - lastLoggedDhtNodes) >= 20)
+                ) {
+                    lastLoggedDhtNodes = dhtNodes
+                    TorrentDiagnosticsLog.logDhtNodes(dhtNodes)
+                    if (dhtNodes >= 10) {
+                        sessionManager?.let { saveSessionStateOnEngineThread(it, force = false) }
+                    }
+                }
+
+                // Instantánea de memoria cada 10 s (20 ticks x 500 ms).
+                if (pollCount % MEMORY_SNAPSHOT_POLL_EVERY == 0L) {
+                    val memSnapshot = TorrentDiagnosticsLog.logMemorySnapshot(appContext)
+                    isLowMemoryFlag = memSnapshot.lowMemory
+                }
 
                 val current = _state.value
                 when (current.status) {
@@ -1240,7 +1653,14 @@ class Libtorrent4jEngine(
                             status = nextStatus,
                             title = current.title ?: initialDisplayName,
                             peers = peers,
+                            seeds = seeds,
+                            dhtNodes = dhtNodes,
+                            trackersWorking = trackerCounts.working,
+                            trackersTotal = trackerCounts.total,
+                            trackersFailed = trackerCounts.failed,
                             downloadSpeedBytesPerSec = speed,
+                            isNetworkLost = networkLost,
+                            isLowMemory = isLowMemoryFlag,
                         )
                     }
 
@@ -1250,9 +1670,12 @@ class Libtorrent4jEngine(
                         evaluateBufferingAndReadyStateOnEngineThread(
                             generation = generation,
                             peersOverride = peers,
+                            seedsOverride = seeds,
                             speedOverride = speed,
                             downloadedBytesOverride = wantedDone,
                             wireDownloadedBytesOverride = wirePayload,
+                            dhtNodesOverride = dhtNodes,
+                            trackerCountsOverride = trackerCounts,
                         )
                     }
 
@@ -1274,8 +1697,15 @@ class Libtorrent4jEngine(
                             pieceLengthBytes = access?.pieceLengthBytes ?: current.pieceLengthBytes,
                             completedPiecesCount = completedCount,
                             peers = peers,
+                            seeds = seeds,
+                            dhtNodes = dhtNodes,
+                            trackersWorking = trackerCounts.working,
+                            trackersTotal = trackerCounts.total,
+                            trackersFailed = trackerCounts.failed,
                             downloadSpeedBytesPerSec = speed,
                             isSeekingBuffer = isWaitingForSeekPieces,
+                            isNetworkLost = networkLost,
+                            isLowMemory = isLowMemoryFlag,
                         )
                     }
 
@@ -1284,22 +1714,65 @@ class Libtorrent4jEngine(
                     TorrentEngineStatus.ERROR,
                     -> Unit
                 }
+
+                // Registro periódico de progreso cada 5 s (10 ticks x 500 ms).
+                if (pollCount == 2L || pollCount % PROGRESS_LOG_POLL_EVERY == 0L) {
+                    val firstPiecePct = _state.value.bufferedPercent
+                    TorrentDiagnosticsLog.logProgress(
+                        peers = peers,
+                        seeds = seeds,
+                        rateBytesPerSec = speed,
+                        firstPiecePercent = firstPiecePct,
+                        dhtNodes = dhtNodes,
+                        trackersWorking = trackerCounts.working,
+                        trackersTotal = trackerCounts.total,
+                    )
+                }
             }
         }
+    }
+
+    private fun readDhtNodesOnEngineThread(): Int {
+        val manager = sessionManager ?: return 0
+        return runCatching { manager.dhtNodes().toInt().coerceAtLeast(0) }.getOrDefault(0)
+    }
+
+    private data class TrackerCounts(
+        val working: Int,
+        val total: Int,
+        val failed: Int,
+    )
+
+    private fun snapshotTrackerCounts(): TrackerCounts {
+        var working = 0
+        var failed = 0
+        val total = trackerOutcomes.size
+        for (status in trackerOutcomes.values) {
+            when (status) {
+                TrackerStatus.OK -> working++
+                TrackerStatus.FAILED -> failed++
+                TrackerStatus.PENDING -> Unit
+            }
+        }
+        return TrackerCounts(working = working, total = total, failed = failed)
     }
 
     private fun evaluateBufferingAndReadyStateOnEngineThread(
         generation: Long,
         peersOverride: Int? = null,
+        seedsOverride: Int? = null,
         speedOverride: Long? = null,
         downloadedBytesOverride: Long? = null,
         wireDownloadedBytesOverride: Long? = null,
+        dhtNodesOverride: Int? = null,
+        trackerCountsOverride: TrackerCounts? = null,
     ) {
         if (!isGenerationActive(generation) || isPlayerReadyEmitted) return
         val access = activePieceAccess ?: return
         val chosen = selectedFile ?: return
         val handle = torrentHandle?.takeIf { it.isValid }
         val status = if (peersOverride == null ||
+            seedsOverride == null ||
             speedOverride == null ||
             downloadedBytesOverride == null ||
             wireDownloadedBytesOverride == null
@@ -1309,6 +1782,7 @@ class Libtorrent4jEngine(
             null
         }
         val peers = peersOverride ?: status?.numPeers() ?: 0
+        val seeds = seedsOverride ?: status?.numSeeds() ?: 0
         val speed = speedOverride ?: status?.downloadPayloadRate()?.toLong()?.coerceAtLeast(0L) ?: 0L
         val statusWantedDone = downloadedBytesOverride
             ?: runCatching { status?.totalWantedDone() }.getOrNull()?.coerceAtLeast(0L)
@@ -1316,6 +1790,9 @@ class Libtorrent4jEngine(
         val statusWirePayload = wireDownloadedBytesOverride
             ?: runCatching { status?.totalPayloadDownload() }.getOrNull()?.coerceAtLeast(0L)
             ?: 0L
+        val dhtNodes = dhtNodesOverride ?: readDhtNodesOnEngineThread()
+        val trackerCounts = trackerCountsOverride ?: snapshotTrackerCounts()
+        val networkLost = systemResources.isNetworkCurrentlyLost()
 
         val requiredHeadPieces = requiredInitialHeadPieces(access)
         val headReady = (access.firstPieceIndex until (access.firstPieceIndex + requiredHeadPieces))
@@ -1338,8 +1815,13 @@ class Libtorrent4jEngine(
         if (headReady && (tailReady || tailFallbackElapsed) && access.file.exists()) {
             isPlayerReadyEmitted = true
             BreadcrumbLogger.log("torrent_ready_for_player", "peers=$peers")
+            TorrentDiagnosticsLog.logEvent(
+                "READY",
+                "player_ready peers=$peers seeds=$seeds tailReady=$tailReady dht=$dhtNodes",
+            )
             _state.value = TorrentEngineState(
                 status = TorrentEngineStatus.READY,
+                phase = TorrentPlaybackPhase.PLAYING,
                 title = _state.value.title ?: chosen.name,
                 selectedFileName = chosen.name,
                 selectedFileIndex = chosen.index,
@@ -1352,6 +1834,13 @@ class Libtorrent4jEngine(
                 completedPiecesCount = completedCount,
                 downloadSpeedBytesPerSec = speed,
                 peers = peers,
+                seeds = seeds,
+                dhtNodes = dhtNodes,
+                trackersWorking = trackerCounts.working,
+                trackersTotal = trackerCounts.total,
+                trackersFailed = trackerCounts.failed,
+                isNetworkLost = networkLost,
+                isLowMemory = isLowMemoryFlag,
                 isSeekingBuffer = false,
                 playableSource = access,
                 canonicalProgressKey = TorrentSourceParser.canonicalProgressKey(activeInfoHashHex, chosen.index),
@@ -1370,6 +1859,13 @@ class Libtorrent4jEngine(
                 completedPiecesCount = completedCount,
                 downloadSpeedBytesPerSec = speed,
                 peers = peers,
+                seeds = seeds,
+                dhtNodes = dhtNodes,
+                trackersWorking = trackerCounts.working,
+                trackersTotal = trackerCounts.total,
+                trackersFailed = trackerCounts.failed,
+                isNetworkLost = networkLost,
+                isLowMemory = isLowMemoryFlag,
                 canonicalProgressKey = TorrentSourceParser.canonicalProgressKey(activeInfoHashHex, chosen.index),
             )
         }
@@ -1394,8 +1890,6 @@ class Libtorrent4jEngine(
             if (hasPieceCached(p)) done++
         }
         val piecePct = ((done * 100) / required.coerceAtLeast(1)).coerceIn(0, 99)
-        // Con piezas grandes (4–16 MB) en WiFi lenta, reflejar avance real de bloques descargados
-        // para que la barra de carga no parezca congelada en 0% mientras llega la primera pieza.
         val targetBytes = (required.toLong() * access.pieceLengthBytes.coerceAtLeast(1).toLong())
             .coerceAtLeast(activeProfile.initialBufferTargetBytes)
             .coerceAtMost(access.fileSizeBytes.coerceAtLeast(1L))
@@ -1497,10 +1991,32 @@ class Libtorrent4jEngine(
         message: String,
     ) {
         if (!isGenerationActive(generation)) return
-        teardownSessionOnEngineThread(deleteData = true, resetState = false)
+        val previous = _state.value
+        val counts = snapshotTrackerCounts()
+        val dht = readDhtNodesOnEngineThread()
+        TorrentDiagnosticsLog.logEvent(
+            "ERROR",
+            "emit type=${type.name} peers=${previous.peers} dht=$dht trk=${counts.working}/${counts.total}",
+        )
+        // Retirar solo el handle sin destruir la sesión persistente ni borrar piezas ya bajadas
+        // (las piezas se limpian al salir si `deleteOnExit == true`).
+        removeActiveTorrentOnEngineThread(deleteData = false, resetState = false)
         if (!isGenerationActive(generation)) return
         _state.value = TorrentEngineState(
             status = TorrentEngineStatus.ERROR,
+            phase = TorrentPlaybackPhase.ERROR,
+            title = previous.title,
+            selectedFileName = previous.selectedFileName,
+            selectedFileIndex = previous.selectedFileIndex,
+            infoHashHex = previous.infoHashHex,
+            pieceLengthBytes = previous.pieceLengthBytes,
+            peers = previous.peers,
+            seeds = previous.seeds,
+            dhtNodes = dht,
+            trackersWorking = counts.working,
+            trackersTotal = counts.total,
+            trackersFailed = counts.failed,
+            isLowMemory = isLowMemoryFlag,
             errorType = type,
             errorMessage = message,
         )
@@ -1564,15 +2080,13 @@ class Libtorrent4jEngine(
     companion object {
         private const val LOG_TAG = "CineTV_Torrent"
         private const val TELEMETRY_POLL_INTERVAL_MS = 500L
+        private const val PROGRESS_LOG_POLL_EVERY = 10L // cada 5 s
+        private const val MEMORY_SNAPSHOT_POLL_EVERY = 20L // cada 10 s
         private const val TAIL_FALLBACK_WAIT_MS = 6_000L
-        private const val TAIL_PRIORITY_PIECES = 2
-
-        private val FALLBACK_PUBLIC_TRACKERS = listOf(
-            "udp://tracker.opentrackr.org:1337/announce",
-            "udp://open.stealth.si:80/announce",
-            "udp://tracker.torrent.eu.org:451/announce",
-            "udp://exodus.desync.com:6969/announce",
-        )
+        private const val CLEAN_RESTART_HANDLE_SETTLE_MS = 150L
+        private const val SESSION_STATE_FILE_NAME = "lt_session.state"
+        private const val MAX_SESSION_STATE_BYTES = 512 * 1024L
+        private const val SESSION_STATE_SAVE_INTERVAL_MS = 3 * 60 * 1000L
 
         private fun createDedicatedEngineDispatcher(): CoroutineDispatcher =
             Executors.newSingleThreadExecutor { runnable ->

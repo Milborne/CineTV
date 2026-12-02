@@ -80,6 +80,11 @@ fun TorrentStatusOverlay(
     isSlowDownload: Boolean = false,
     onKeepWaiting: () -> Unit = {},
     onChooseAnotherSource: (() -> Unit)? = null,
+    secondaryLabel: String? = null,
+    isNetworkLost: Boolean = false,
+    dhtNodes: Int? = null,
+    trackersWorking: Int? = null,
+    trackersTotal: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -114,25 +119,31 @@ fun TorrentStatusOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 580.dp)
+                .widthIn(max = 620.dp)
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.5.dp, extendedColors.divider, cardShape)
                 .padding(horizontal = 30.dp, vertical = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val accentColor = if (isNetworkLost) extendedColors.liveBadge else MaterialTheme.colorScheme.primary
+            val iconContainerColor = if (isNetworkLost) {
+                extendedColors.liveBadge.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            }
             Box(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)),
+                    .background(iconContainerColor)
+                    .border(1.5.dp, accentColor, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.CloudDownload,
+                    imageVector = if (isNetworkLost) Icons.Filled.WifiOff else Icons.Filled.CloudDownload,
                     contentDescription = stringResource(R.string.cd_torrent_status_icon),
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = accentColor,
                     modifier = Modifier.size(30.dp),
                 )
             }
@@ -146,6 +157,17 @@ fun TorrentStatusOverlay(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.testTag("torrent_status_label"),
             )
+
+            if (!secondaryLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = secondaryLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isNetworkLost) extendedColors.liveBadge else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("torrent_status_secondary_label"),
+                )
+            }
 
             if (!title.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
@@ -162,7 +184,7 @@ fun TorrentStatusOverlay(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            if (bufferProgressPercent != null) {
+            if (bufferProgressPercent != null && !isNetworkLost) {
                 LinearProgressIndicator(
                     progress = { (bufferProgressPercent.coerceIn(0, 100)) / 100f },
                     modifier = Modifier
@@ -176,7 +198,7 @@ fun TorrentStatusOverlay(
                 Spacer(modifier = Modifier.height(12.dp))
             } else {
                 CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
+                    color = accentColor,
                     trackColor = extendedColors.divider,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(34.dp),
@@ -202,6 +224,32 @@ fun TorrentStatusOverlay(
                         text = stringResource(R.string.torrent_stats_buffer, bufferProgressPercent),
                         testTag = "torrent_buffer_chip",
                     )
+                }
+            }
+
+            if (dhtNodes != null || (trackersTotal != null && trackersTotal > 0)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dhtNodes != null) {
+                        TorrentMetricChip(
+                            text = stringResource(R.string.torrent_stats_dht, dhtNodes),
+                            testTag = "torrent_dht_chip",
+                        )
+                    }
+                    if (trackersTotal != null && trackersTotal > 0) {
+                        TorrentMetricChip(
+                            text = stringResource(
+                                R.string.torrent_stats_trackers,
+                                (trackersWorking ?: 0).coerceAtLeast(0),
+                                trackersTotal,
+                            ),
+                            testTag = "torrent_trackers_chip",
+                        )
+                    }
                 }
             }
 
@@ -444,6 +492,94 @@ fun TorrentStatusOverlay(
                 color = extendedColors.mutedText,
                 textAlign = TextAlign.Center,
             )
+        }
+    }
+}
+
+/**
+ * Indicador centrado durante reproducción activa cuando se pierde la red ("Sin conexión")
+ * o cuando los pares/velocidad caen a 0 y el motor intenta reconectar antes de reanudar.
+ */
+@Composable
+fun TorrentMidPlaybackRecoveryOverlay(
+    isNetworkLost: Boolean,
+    peers: Int,
+    dhtNodes: Int,
+    trackersWorking: Int,
+    trackersTotal: Int,
+    downloadRateBytesPerSec: Long,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val shape = RoundedCornerShape(16.dp)
+    val accentColor = if (isNetworkLost) extendedColors.liveBadge else MaterialTheme.colorScheme.primary
+    val formattedSpeed = remember(downloadRateBytesPerSec) {
+        TorrentErrorMapper.formatSpeedBytesPerSec(downloadRateBytesPerSec)
+    }
+
+    Column(
+        modifier = modifier
+            .widthIn(min = 320.dp, max = 560.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+            .border(1.5.dp, accentColor.copy(alpha = 0.75f), shape)
+            .padding(horizontal = 24.dp, vertical = 18.dp)
+            .testTag(if (isNetworkLost) "torrent_mid_playback_no_connection" else "torrent_mid_playback_recovery"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (isNetworkLost) {
+            Icon(
+                imageVector = Icons.Filled.WifiOff,
+                contentDescription = stringResource(R.string.torrent_status_no_connection),
+                tint = accentColor,
+                modifier = Modifier.size(32.dp),
+            )
+            Text(
+                text = stringResource(R.string.torrent_status_no_connection),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.torrent_status_no_connection_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        } else {
+            CircularProgressIndicator(
+                color = accentColor,
+                trackColor = extendedColors.divider,
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(30.dp),
+            )
+            Text(
+                text = stringResource(
+                    R.string.torrent_status_mid_playback_rebuffering,
+                    dhtNodes,
+                    trackersWorking,
+                    trackersTotal,
+                ),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TorrentMetricChip(
+                    text = stringResource(R.string.torrent_stats_peers, peers),
+                    testTag = "torrent_mid_recovery_peers",
+                )
+                TorrentMetricChip(
+                    text = stringResource(R.string.torrent_stats_speed, formattedSpeed),
+                    testTag = "torrent_mid_recovery_speed",
+                )
+            }
         }
     }
 }

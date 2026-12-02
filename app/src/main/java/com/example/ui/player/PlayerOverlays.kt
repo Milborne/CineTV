@@ -1,5 +1,6 @@
 package com.example.ui.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,6 +19,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,12 +32,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forward10
@@ -56,7 +62,9 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -71,11 +79,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.LocalCineTvColors
 import com.example.ui.util.rememberIsTelevisionDevice
@@ -1152,6 +1162,8 @@ fun PlayerErrorOverlay(
     channelTitle: String? = null,
     onNextChannel: (() -> Unit)? = null,
     onChooseAnotherSource: (() -> Unit)? = null,
+    showLogToggle: Boolean = false,
+    diagnosticLogLines: List<String> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -1160,10 +1172,18 @@ fun PlayerErrorOverlay(
     val nextChannelFocusRequester = remember { FocusRequester() }
     val chooseSourceFocusRequester = remember { FocusRequester() }
     val backFocusRequester = remember { FocusRequester() }
+    val viewLogFocusRequester = remember { FocusRequester() }
 
     val showNextChannel = isLiveChannel && onNextChannel != null
     val showChooseAnotherSource = !isLiveChannel && onChooseAnotherSource != null
     val showRetry = canRetry
+    val canShowLog = showLogToggle || diagnosticLogLines.isNotEmpty()
+    var showLogPanel by remember(message, technicalDetails) { mutableStateOf(false) }
+
+    BackHandler(enabled = showLogPanel) {
+        showLogPanel = false
+        runCatching { viewLogFocusRequester.requestFocus() }
+    }
 
     LaunchedEffect(message, channelTitle, showRetry, showChooseAnotherSource, showNextChannel) {
         val initialTarget = when {
@@ -1178,7 +1198,7 @@ fun PlayerErrorOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.88f))
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.90f))
             .tvOverscanSafePadding(isTelevision)
             .padding(24.dp)
             .testTag("player_error_overlay"),
@@ -1188,20 +1208,20 @@ fun PlayerErrorOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 680.dp)
+                .widthIn(max = if (showLogPanel) 920.dp else 700.dp)
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.5.dp, extendedColors.divider, cardShape)
-                .padding(horizontal = 28.dp, vertical = 26.dp),
+                .padding(horizontal = 28.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 imageVector = Icons.Filled.ErrorOutline,
                 contentDescription = stringResource(R.string.cd_player_error_icon),
                 tint = extendedColors.liveBadge,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(if (showLogPanel) 30.dp else 40.dp),
             )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(if (showLogPanel) 8.dp else 14.dp))
             Text(
                 text = stringResource(
                     if (isLiveChannel) R.string.player_live_error_title else R.string.player_error_title,
@@ -1230,7 +1250,7 @@ fun PlayerErrorOverlay(
                 modifier = Modifier.testTag("player_error_message"),
             )
             if (!technicalDetails.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1241,8 +1261,8 @@ fun PlayerErrorOverlay(
                 ) {
                     Text(
                         text = stringResource(R.string.player_error_details_label, technicalDetails),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extendedColors.mutedText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -1252,12 +1272,25 @@ fun PlayerErrorOverlay(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(22.dp))
+
+            if (canShowLog && showLogPanel) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TorrentErrorLogPanel(
+                    lines = diagnosticLogLines,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 300.dp)
+                        .testTag("player_error_log_panel"),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
             val middleFocusRequester = when {
                 showNextChannel -> nextChannelFocusRequester
                 showChooseAnotherSource -> chooseSourceFocusRequester
                 else -> null
             }
+            val actionDownTarget = if (canShowLog) viewLogFocusRequester else FocusRequester.Cancel
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1272,6 +1305,7 @@ fun PlayerErrorOverlay(
                         focusRequester = retryFocusRequester,
                         leftRequester = FocusRequester.Cancel,
                         rightRequester = middleFocusRequester ?: backFocusRequester,
+                        downRequester = actionDownTarget,
                         onClick = onRetry,
                         modifier = Modifier
                             .weight(1f)
@@ -1286,6 +1320,7 @@ fun PlayerErrorOverlay(
                         focusRequester = nextChannelFocusRequester,
                         leftRequester = if (showRetry) retryFocusRequester else FocusRequester.Cancel,
                         rightRequester = backFocusRequester,
+                        downRequester = actionDownTarget,
                         onClick = { onNextChannel?.invoke() },
                         modifier = Modifier
                             .weight(1f)
@@ -1299,6 +1334,7 @@ fun PlayerErrorOverlay(
                         focusRequester = chooseSourceFocusRequester,
                         leftRequester = if (showRetry) retryFocusRequester else FocusRequester.Cancel,
                         rightRequester = backFocusRequester,
+                        downRequester = actionDownTarget,
                         onClick = { onChooseAnotherSource?.invoke() },
                         modifier = Modifier
                             .weight(1.25f)
@@ -1314,10 +1350,36 @@ fun PlayerErrorOverlay(
                     focusRequester = backFocusRequester,
                     leftRequester = backLeftTarget,
                     rightRequester = FocusRequester.Cancel,
+                    downRequester = actionDownTarget,
                     onClick = onBack,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("player_error_back_button"),
+                )
+            }
+
+            if (canShowLog) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val upTarget = when {
+                    showRetry -> retryFocusRequester
+                    middleFocusRequester != null -> middleFocusRequester
+                    else -> backFocusRequester
+                }
+                TvActionButton(
+                    label = stringResource(
+                        if (showLogPanel) R.string.player_error_hide_log else R.string.player_error_view_log,
+                    ),
+                    icon = Icons.Filled.Description,
+                    primary = false,
+                    focusRequester = viewLogFocusRequester,
+                    leftRequester = FocusRequester.Cancel,
+                    rightRequester = FocusRequester.Cancel,
+                    upRequester = upTarget,
+                    downRequester = FocusRequester.Cancel,
+                    onClick = { showLogPanel = !showLogPanel },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_error_view_log_button"),
                 )
             }
 
@@ -1334,6 +1396,110 @@ fun PlayerErrorOverlay(
     }
 }
 
+@Composable
+private fun TorrentErrorLogPanel(
+    lines: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    val extendedColors = LocalCineTvColors.current
+    val shape = RoundedCornerShape(12.dp)
+    val displayLines = remember(lines) { lines.takeLast(25) }
+    val chunks = remember(displayLines) {
+        if (displayLines.isEmpty()) {
+            emptyList()
+        } else {
+            displayLines.chunked(5).map { it.joinToString("\n") }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xFF0E1117))
+            .border(1.5.dp, extendedColors.divider, shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.player_error_log_title, displayLines.size),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = stringResource(R.string.player_error_log_scroll_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = extendedColors.mutedText,
+            )
+        }
+
+        if (chunks.isEmpty()) {
+            Text(
+                text = stringResource(R.string.player_error_log_empty),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                ),
+                color = extendedColors.mutedText,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("player_error_log_list"),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(
+                    items = chunks,
+                    key = { index, _ -> "log_chunk_$index" },
+                ) { index, chunk ->
+                    val chunkInteraction = remember { MutableInteractionSource() }
+                    val isChunkFocused by chunkInteraction.collectIsFocusedAsState()
+                    val chunkShape = RoundedCornerShape(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(chunkShape)
+                            .background(
+                                if (isChunkFocused) {
+                                    extendedColors.tabFocusedContainer
+                                } else {
+                                    Color(0xFF151B23)
+                                },
+                            )
+                            .border(
+                                width = if (isChunkFocused) 2.dp else 1.dp,
+                                color = if (isChunkFocused) extendedColors.focusRing else extendedColors.divider.copy(alpha = 0.5f),
+                                shape = chunkShape,
+                            )
+                            .focusable(interactionSource = chunkInteraction)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("player_error_log_chunk_$index"),
+                    ) {
+                        Text(
+                            text = chunk,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                            ),
+                            color = Color(0xFFF0F6FC),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvActionButton(
@@ -1344,6 +1510,8 @@ private fun TvActionButton(
     leftRequester: FocusRequester,
     rightRequester: FocusRequester,
     onClick: () -> Unit,
+    upRequester: FocusRequester = FocusRequester.Cancel,
+    downRequester: FocusRequester = FocusRequester.Cancel,
     modifier: Modifier = Modifier,
 ) {
     val extendedColors = LocalCineTvColors.current
@@ -1382,8 +1550,8 @@ private fun TvActionButton(
             .focusProperties {
                 left = leftRequester
                 right = rightRequester
-                up = FocusRequester.Cancel
-                down = FocusRequester.Cancel
+                up = upRequester
+                down = downRequester
             }
             .clip(shape)
             .background(containerColor)

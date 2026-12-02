@@ -3,6 +3,7 @@ package com.example.data.settings
 import android.content.Context
 import com.example.data.catalog.CatalogCache
 import com.example.data.catalog.CatalogImageCache
+import com.example.data.diagnostics.TorrentDiagnosticsStore
 import com.example.data.iptv.ChannelLogoCache
 import com.example.data.streams.AddonManifestCache
 import com.example.data.streams.StreamRepository
@@ -103,6 +104,10 @@ object CacheCleaner {
                 entry.delete()
             }
             return CacheClearResult(deleted, bytes)
+        }
+
+        if (entry.name == TorrentDiagnosticsStore.LOG_FILE_NAME) {
+            return CacheClearResult(0, 0L)
         }
 
         val length = entry.length().coerceAtLeast(0L)

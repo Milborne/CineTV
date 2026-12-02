@@ -111,12 +111,16 @@ object StreamSourceParser {
                 headers = requestHeaders,
             )
 
-            validInfoHash != null -> StreamSourceKind.Torrent(
-                infoHash = validInfoHash,
-                fileIdx = fileIdx,
-                trackers = parseTrackers(item.optJSONArray("sources")),
-                filename = filename,
-            )
+            validInfoHash != null -> {
+                val parsedSources = parseSources(item.optJSONArray("sources"))
+                StreamSourceKind.Torrent(
+                    infoHash = validInfoHash,
+                    fileIdx = fileIdx,
+                    trackers = parsedSources.first,
+                    filename = filename,
+                    dhtNodes = parsedSources.second,
+                )
+            }
 
             else -> return null
         }
@@ -415,18 +419,28 @@ object StreamSourceParser {
         return trimmed
     }
 
-    private fun parseTrackers(sourcesArray: JSONArray?): List<String> {
-        if (sourcesArray == null || sourcesArray.length() == 0) return emptyList()
+    private fun parseSources(sourcesArray: JSONArray?): Pair<List<String>, List<String>> {
+        if (sourcesArray == null || sourcesArray.length() == 0) return emptyList<String>() to emptyList()
         val trackers = ArrayList<String>()
-        val seen = HashSet<String>()
+        val seenTrackers = HashSet<String>()
+        val dhtNodes = ArrayList<String>()
+        val seenDht = HashSet<String>()
         for (i in 0 until sourcesArray.length()) {
             val raw = sourcesArray.opt(i) as? String ?: continue
-            val normalized = StreamSourceKind.normalizeTrackerUri(raw) ?: continue
-            if (seen.add(normalized)) {
-                trackers.add(normalized)
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("dht:", ignoreCase = true)) {
+                val normalizedNode = StreamSourceKind.normalizeDhtNode(trimmed) ?: continue
+                if (seenDht.add(normalizedNode)) {
+                    dhtNodes.add(normalizedNode)
+                }
+            } else {
+                val normalized = StreamSourceKind.normalizeTrackerUri(trimmed) ?: continue
+                if (seenTrackers.add(normalized)) {
+                    trackers.add(normalized)
+                }
             }
         }
-        return trackers
+        return trackers to dhtNodes
     }
 
     private fun isValidDirectHttpUrl(rawUrl: String): Boolean {

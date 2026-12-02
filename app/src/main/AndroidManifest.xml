@@ -4,6 +4,9 @@
     <!-- Requerido para reproducir streams MP4, HLS (.m3u8) y torrents desde red -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Mantiene la radio Wi-Fi y la CPU activas solo mientras hay una descarga torrent en curso -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Requerido para Android TV: la pantalla táctil no es obligatoria -->
     <uses-feature

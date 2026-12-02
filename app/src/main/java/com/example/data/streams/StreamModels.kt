@@ -32,10 +32,12 @@ sealed interface StreamSourceKind {
         val fileIdx: Int? = null,
         val trackers: List<String> = emptyList(),
         val filename: String? = null,
+        val dhtNodes: List<String> = emptyList(),
     ) : StreamSourceKind {
 
         /**
-         * Construye un enlace magnet estándar (`xt=urn:btih`, `dn`, `tr`) sin iniciar ningún motor torrent.
+         * Construye un enlace magnet estándar (`xt=urn:btih`, `dn`, `tr`) preservando además
+         * los nodos `dht:` (`x.dht`) cuando el addon Stremio los incluye en `sources`.
          */
         fun buildMagnetUri(displayNameFallback: String? = null): String {
             val normalizedHash = infoHash.trim().lowercase(Locale.ROOT)
@@ -53,6 +55,14 @@ sealed interface StreamSourceKind {
                 val cleaned = normalizeTrackerUri(rawTracker) ?: continue
                 if (seenTrackers.add(cleaned)) {
                     sb.append("&tr=").append(encodeQueryComponent(cleaned))
+                }
+            }
+
+            val seenDht = LinkedHashSet<String>()
+            for (rawNode in dhtNodes) {
+                val cleaned = normalizeDhtNode(rawNode) ?: continue
+                if (seenDht.add(cleaned)) {
+                    sb.append("&x.dht=").append(encodeQueryComponent(cleaned))
                 }
             }
             return sb.toString()
@@ -76,6 +86,24 @@ sealed interface StreamSourceKind {
                 lower.startsWith("ws://") ||
                 lower.startsWith("wss://")
             return if (supportedScheme) withoutPrefix else null
+        }
+
+        internal fun normalizeDhtNode(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val withoutPrefix = if (trimmed.startsWith("dht:", ignoreCase = true)) {
+                trimmed.substring("dht:".length).trim()
+            } else {
+                trimmed
+            }
+            if (withoutPrefix.isEmpty() || withoutPrefix.any { it.isWhitespace() }) return null
+            // Acepta formato `host:port` (o `[ipv6]:port`) con puerto válido 1..65535.
+            val lastColon = withoutPrefix.lastIndexOf(':')
+            if (lastColon <= 0 || lastColon == withoutPrefix.lastIndex) return null
+            val host = withoutPrefix.substring(0, lastColon).trim()
+            val port = withoutPrefix.substring(lastColon + 1).toIntOrNull() ?: return null
+            if (host.isEmpty() || port !in 1..65535) return null
+            return "$host:$port"
         }
 
         private fun encodeQueryComponent(value: String): String {

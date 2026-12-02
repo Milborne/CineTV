@@ -15,6 +15,7 @@ sealed interface TorrentInput {
         val displayName: String?,
         val trackers: List<String>,
         val preferredFileIndex: Int? = null,
+        val dhtNodes: List<String> = emptyList(),
     ) : TorrentInput
 
     data class TorrentUrl(
@@ -50,12 +51,14 @@ sealed interface TorrentFileSelectionResult {
 
 enum class TorrentErrorType {
     NO_NETWORK,
+    NETWORK_LOST,
     WIFI_ONLY_BLOCKED,
     INSUFFICIENT_STORAGE,
     LOW_MEMORY,
     NO_PEERS,
     NO_SOURCES_TIMEOUT,
     METADATA_TIMEOUT,
+    TRACKERS_FAILED,
     DOWNLOAD_STALLED,
     NO_DIRECT_VIDEO,
     UNSUPPORTED_FILE,
@@ -272,6 +275,7 @@ object TorrentSourceParser {
         var displayName: String? = null
         var preferredFileIndex: Int? = null
         val trackers = mutableListOf<String>()
+        val dhtNodes = mutableListOf<String>()
 
         for (pair in params) {
             if (pair.isBlank()) continue
@@ -308,6 +312,10 @@ object TorrentSourceParser {
                     sanitizeTrackerUrl(decodedValue)?.let { trackers.add(it) }
                 }
 
+                "x.dht", "dht" -> {
+                    sanitizeDhtNode(decodedValue)?.let { dhtNodes.add(it) }
+                }
+
                 "so" -> {
                     val idx = decodedValue.toIntOrNull()
                     if (idx != null && idx >= 0) {
@@ -329,6 +337,7 @@ object TorrentSourceParser {
                 displayName = displayName,
                 trackers = trackers.distinct(),
                 preferredFileIndex = preferredFileIndex,
+                dhtNodes = dhtNodes.distinct(),
             ),
         )
     }
@@ -362,13 +371,31 @@ object TorrentSourceParser {
         return withoutPrefix
     }
 
+    fun sanitizeDhtNode(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val withoutPrefix = if (trimmed.startsWith("dht:", ignoreCase = true)) {
+            trimmed.substring("dht:".length).trim()
+        } else {
+            trimmed
+        }
+        if (withoutPrefix.isEmpty() || withoutPrefix.length > 255) return null
+        if (withoutPrefix.any { it.isWhitespace() || it.isISOControl() }) return null
+        val lastColon = withoutPrefix.lastIndexOf(':')
+        if (lastColon <= 0 || lastColon == withoutPrefix.lastIndex) return null
+        val host = withoutPrefix.substring(0, lastColon).trim()
+        val port = withoutPrefix.substring(lastColon + 1).toIntOrNull() ?: return null
+        if (host.isEmpty() || port !in 1..65535) return null
+        return "$host:$port"
+    }
+
     /**
-     * Reconstruye un enlace magnet canónico y limpio (xt válido, dn codificado y únicamente
-     * trackers válidos) para entregar a `libtorrent.parse_magnet_uri` sin parámetros corruptos.
+     * Reconstruye un enlace magnet canónico y limpio (`xt`, `dn`, `tr`) combinando siempre los
+     * trackers del magnet con [fallbackTrackers] deduplicados para entregar a `libtorrent.parse_magnet_uri`.
      */
     fun buildCanonicalMagnetUri(
         magnet: TorrentInput.Magnet,
-        fallbackTrackers: List<String> = emptyList(),
+        fallbackTrackers: List<String> = TorrentTrackerMerger.FALLBACK_PUBLIC_UDP_TRACKERS,
     ): String {
         val cleanHash = magnet.infoHashHex.trim().lowercase(Locale.ROOT)
         val xtPart = if (cleanHash.length == 64 && HEX_64_REGEX.matches(cleanHash)) {
@@ -385,10 +412,10 @@ object TorrentSourceParser {
         if (cleanName != null) {
             parts.add("dn=${URLEncoder.encode(cleanName, StandardCharsets.UTF_8.name())}")
         }
-        val validTrackers = magnet.trackers
-            .mapNotNull(::sanitizeTrackerUrl)
-            .distinct()
-            .ifEmpty { fallbackTrackers.mapNotNull(::sanitizeTrackerUrl).distinct() }
+        val validTrackers = TorrentTrackerMerger.mergeTrackers(
+            primaryTrackers = magnet.trackers,
+            fallbackTrackers = fallbackTrackers,
+        )
         validTrackers.forEach { tracker ->
             parts.add("tr=${URLEncoder.encode(tracker, StandardCharsets.UTF_8.name())}")
         }
@@ -454,6 +481,55 @@ object TorrentSourceParser {
             }
         }
         return if (outIndex == output.size) output else null
+    }
+}
+
+/**
+ * Combina siempre los trackers propios del magnet/addon Stremio con una lista de respaldo de
+ * trackers públicos UDP estables, saneados y deduplicados.
+ */
+object TorrentTrackerMerger {
+
+    val FALLBACK_PUBLIC_UDP_TRACKERS: List<String> = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.tracker.cl:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://open.stealth.si:80/announce",
+    )
+
+    fun mergeTrackers(
+        primaryTrackers: List<String>,
+        fallbackTrackers: List<String> = FALLBACK_PUBLIC_UDP_TRACKERS,
+    ): List<String> {
+        val result = ArrayList<String>(primaryTrackers.size + fallbackTrackers.size)
+        val seenKeys = LinkedHashSet<String>()
+        for (raw in primaryTrackers) {
+            val clean = TorrentSourceParser.sanitizeTrackerUrl(raw) ?: continue
+            val key = normalizeDedupeKey(clean)
+            if (seenKeys.add(key)) {
+                result.add(clean)
+            }
+        }
+        for (raw in fallbackTrackers) {
+            val clean = TorrentSourceParser.sanitizeTrackerUrl(raw) ?: continue
+            val key = normalizeDedupeKey(clean)
+            if (seenKeys.add(key)) {
+                result.add(clean)
+            }
+        }
+        return result
+    }
+
+    fun extractTrackerHost(trackerUrl: String): String {
+        val clean = trackerUrl.trim()
+        val afterScheme = clean.substringAfter("://", clean)
+        val authority = afterScheme.substringBefore('/').substringBefore('?')
+        return authority.ifBlank { clean.take(40) }
+    }
+
+    private fun normalizeDedupeKey(cleanUrl: String): String {
+        return cleanUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
     }
 }
 
@@ -847,6 +923,8 @@ object TorrentErrorMapper {
     fun messageFor(type: TorrentErrorType): String = when (type) {
         TorrentErrorType.NO_NETWORK ->
             "Sin conexión a internet. Verifica tu red e intenta de nuevo."
+        TorrentErrorType.NETWORK_LOST ->
+            "Se perdió la conexión de red durante la descarga."
         TorrentErrorType.WIFI_ONLY_BLOCKED ->
             "La opción «Solo Wi-Fi» está activada. Conéctate a Wi-Fi o Ethernet, o desactívala en Configuración > Torrents."
         TorrentErrorType.INSUFFICIENT_STORAGE ->
@@ -858,7 +936,9 @@ object TorrentErrorMapper {
         TorrentErrorType.NO_SOURCES_TIMEOUT ->
             "Sin fuentes disponibles"
         TorrentErrorType.METADATA_TIMEOUT ->
-            "No se pudo obtener la información del torrent (sin pares)"
+            "No se pudo obtener la información del torrent (tiempo agotado)"
+        TorrentErrorType.TRACKERS_FAILED ->
+            "Ningún tracker respondió y DHT no encontró nodos."
         TorrentErrorType.DOWNLOAD_STALLED ->
             "La descarga se detuvo"
         TorrentErrorType.NO_DIRECT_VIDEO ->

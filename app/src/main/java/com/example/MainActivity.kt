@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.example.data.diagnostics.TorrentDiagnosticsLog
 import com.example.ui.CineTvApp
 import com.example.ui.theme.CineTvTheme
 import com.example.ui.util.isTelevisionDevice
@@ -26,5 +27,14 @@ class MainActivity : ComponentActivity() {
                 CineTvApp()
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            TorrentDiagnosticsLog.markCleanShutdown(this, reason = "activity_finishing")
+        } else {
+            TorrentDiagnosticsLog.logEvent("APP", "activity_destroyed finishing=false changingConfig=$isChangingConfigurations")
+        }
+        super.onDestroy()
     }
 }

@@ -6,6 +6,7 @@ import com.example.data.catalog.CatalogRepository
 import com.example.data.catalog.CinemetaCatalogProvider
 import com.example.data.diagnostics.BreadcrumbLogger
 import com.example.data.diagnostics.CrashDiagnosticsReporter
+import com.example.data.diagnostics.TorrentDiagnosticsLog
 import com.example.data.local.AppDatabase
 import com.example.data.player.DeviceVideoCapabilitiesProvider
 import com.example.data.repository.LiveTvRepository
@@ -107,6 +108,7 @@ class CineTvApplication : Application() {
         BreadcrumbLogger.init(this)
         CrashDiagnosticsReporter.installUncaughtExceptionHandler(this)
         CrashDiagnosticsReporter.captureHistoricalExitReasons(this)
+        TorrentDiagnosticsLog.initAndCheckPreviousSession(this)
 
         // Limpieza ligera en frío respetando la preferencia de caché de torrents y carga de fallos de códec.
         applicationScope.launch {
@@ -133,6 +135,14 @@ class CineTvApplication : Application() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        TorrentDiagnosticsLog.recordTrimMemory(this, level)
+        if (isTorrentEngineInitialized()) {
+            runCatching { torrentEngine.onTrimMemory(level) }
         }
     }
 }

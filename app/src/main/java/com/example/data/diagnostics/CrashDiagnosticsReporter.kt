@@ -26,12 +26,14 @@ data class CrashDiagnosticsSnapshot(
     val previousBreadcrumbsText: String,
     val deviceSummary: String,
     val videoCapabilitiesSummary: String = "",
+    val torrentDiagnosticsText: String = "",
 ) {
     val isEmpty: Boolean
         get() = lastCrashText.isBlank() &&
             exitReasonsText.isBlank() &&
             currentBreadcrumbsText.isBlank() &&
-            previousBreadcrumbsText.isBlank()
+            previousBreadcrumbsText.isBlank() &&
+            torrentDiagnosticsText.isBlank()
 }
 
 data class PendingCrashIncident(
@@ -296,6 +298,7 @@ object CrashDiagnosticsReporter {
             videoCapabilitiesSummary = runCatching {
                 DeviceVideoCapabilitiesProvider.getProfile().formatForDiagnostics()
             }.getOrDefault(""),
+            torrentDiagnosticsText = TorrentDiagnosticsLog.readFullText().trim(),
         )
     }
 
@@ -308,16 +311,19 @@ object CrashDiagnosticsReporter {
             appendLine(snapshot.videoCapabilitiesSummary)
         }
         appendLine()
-        appendLine("=== 1. ÚLTIMO CRASH JVM (last_crash.txt) ===")
+        appendLine("=== 1. REGISTRO DEL MOTOR TORRENT (torrent_diagnostics.log) ===")
+        appendLine(snapshot.torrentDiagnosticsText.ifBlank { "(Sin registros)" })
+        appendLine()
+        appendLine("=== 2. ÚLTIMO CRASH JVM (last_crash.txt) ===")
         appendLine(snapshot.lastCrashText.ifBlank { "(Sin registros)" })
         appendLine()
-        appendLine("=== 2. RAZONES DE SALIDA DEL SISTEMA (exit_reasons.txt) ===")
+        appendLine("=== 3. RAZONES DE SALIDA DEL SISTEMA (exit_reasons.txt) ===")
         appendLine(snapshot.exitReasonsText.ifBlank { "(Sin registros)" })
         appendLine()
-        appendLine("=== 3. BREADCRUMBS — ÚLTIMO INTENTO (breadcrumbs.log) ===")
+        appendLine("=== 4. BREADCRUMBS — ÚLTIMO INTENTO (breadcrumbs.log) ===")
         appendLine(snapshot.currentBreadcrumbsText.ifBlank { "(Sin registros)" })
         appendLine()
-        appendLine("=== 4. BREADCRUMBS — INTENTO ANTERIOR (breadcrumbs_prev.log) ===")
+        appendLine("=== 5. BREADCRUMBS — INTENTO ANTERIOR (breadcrumbs_prev.log) ===")
         appendLine(snapshot.previousBreadcrumbsText.ifBlank { "(Sin registros)" })
     }
 
@@ -328,6 +334,7 @@ object CrashDiagnosticsReporter {
         runCatching { lastCrashFile(appContext).delete() }
         runCatching { exitReasonsFile(appContext).delete() }
         BreadcrumbLogger.clear()
+        TorrentDiagnosticsLog.clear()
     }
 
     // --- Helpers puros y testeables ---

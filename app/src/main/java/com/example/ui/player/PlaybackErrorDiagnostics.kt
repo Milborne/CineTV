@@ -729,6 +729,9 @@ object PlaybackErrorMapper {
         peers: Int? = null,
         pieceLengthBytes: Int? = null,
         downloadSpeedBytesPerSec: Long? = null,
+        dhtNodes: Int? = null,
+        trackersWorking: Int? = null,
+        trackersTotal: Int? = null,
     ): PlaybackErrorInfo {
         val isNonPlayableTorrent = type == TorrentErrorType.NO_DIRECT_VIDEO ||
             type == TorrentErrorType.UNSUPPORTED_FILE
@@ -739,6 +742,12 @@ object PlaybackErrorMapper {
             }
             if (peers != null && peers >= 0) {
                 add("pares=$peers")
+            }
+            if (dhtNodes != null && dhtNodes >= 0) {
+                add("dht=$dhtNodes")
+            }
+            if (trackersTotal != null && trackersTotal > 0) {
+                add("trackers=${(trackersWorking ?: 0).coerceAtLeast(0)}/$trackersTotal")
             }
             if (pieceLengthBytes != null && pieceLengthBytes > 0) {
                 add("pieza=${formatPieceSizeLabel(pieceLengthBytes)}")

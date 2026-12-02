@@ -72,6 +72,7 @@ import com.example.CineTvApplication
 import com.example.R
 import com.example.data.catalog.CatalogMediaType
 import com.example.data.diagnostics.BreadcrumbLogger
+import com.example.data.diagnostics.TorrentDiagnosticsLog
 import com.example.data.local.AppDatabase
 import com.example.data.player.DeviceVideoCapabilitiesProvider
 import com.example.data.repository.LiveTvRepository
@@ -91,6 +92,7 @@ import com.example.data.torrent.TorrentEngineStatus
 import com.example.data.torrent.TorrentErrorMapper
 import com.example.data.torrent.TorrentErrorType
 import com.example.data.torrent.TorrentPlaybackCoordinator
+import com.example.data.torrent.TorrentPlaybackPhase
 import com.example.data.torrent.TorrentSourceParser
 import com.example.data.torrent.TorrentStartConfig
 import com.example.ui.util.LockLandscapeOrientationEffect
@@ -463,12 +465,47 @@ private fun PlayerSessionScreen(
         }
     }
 
+    var pausedByTorrentRecovery by remember(sessionId, torrentRetryTick) { mutableStateOf(false) }
+    var loggedPlayerCloseReason by remember(sessionId) { mutableStateOf(false) }
+
     LaunchedEffect(torrentCoordinator, initialStreamUrl, torrentFileIdx, torrentStartConfig) {
-        torrentCoordinator?.start(
-            magnet = initialStreamUrl,
-            fileIdx = torrentFileIdx,
-            config = torrentStartConfig,
-        )
+        if (torrentCoordinator != null) {
+            if (torrentRetryTick > 0) {
+                torrentCoordinator.retryClean(
+                    magnet = initialStreamUrl,
+                    fileIdx = torrentFileIdx,
+                    config = torrentStartConfig,
+                )
+            } else {
+                torrentCoordinator.start(
+                    magnet = initialStreamUrl,
+                    fileIdx = torrentFileIdx,
+                    config = torrentStartConfig,
+                )
+            }
+        }
+    }
+
+    // Pausa y reanudación automática de ExoPlayer ante caída de pares/velocidad o pérdida de red en torrents.
+    LaunchedEffect(
+        isTorrentSource,
+        torrentMediaAttached,
+        torrentState.isMidPlaybackBuffering,
+        torrentState.isNetworkLost,
+        uiState.errorMessage,
+    ) {
+        if (!isTorrentSource || !torrentMediaAttached || uiState.errorMessage != null) return@LaunchedEffect
+        val shouldPauseForRecovery = torrentState.isMidPlaybackBuffering || torrentState.isNetworkLost
+        if (shouldPauseForRecovery) {
+            if (exoPlayer.playWhenReady) {
+                pausedByTorrentRecovery = true
+                exoPlayer.playWhenReady = false
+            }
+        } else if (pausedByTorrentRecovery) {
+            pausedByTorrentRecovery = false
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
+        }
     }
 
     // Vincular TorrentDataSource al ExoPlayer activo apenas el buffer inicial del torrent esté listo
@@ -514,6 +551,7 @@ private fun PlayerSessionScreen(
             TorrentEngineStatus.ERROR -> {
                 controlsVisible = false
                 isTryingFallbackDecoder = false
+                pausedByTorrentRecovery = false
                 if (torrentState.errorType == TorrentErrorType.WIFI_ONLY_BLOCKED) {
                     showTorrentWifiOnlyDialog = true
                 } else {
@@ -527,8 +565,15 @@ private fun PlayerSessionScreen(
                         peers = torrentState.peers,
                         pieceLengthBytes = torrentState.pieceLengthBytes.takeIf { it > 0 },
                         downloadSpeedBytesPerSec = torrentState.downloadSpeedBytesPerSec.takeIf { it > 0L },
+                        dhtNodes = torrentState.dhtNodes,
+                        trackersWorking = torrentState.trackersWorking,
+                        trackersTotal = torrentState.trackersTotal,
                     )
                     BreadcrumbLogger.log("torrent_playback_error", errorInfo.technicalDetails)
+                    TorrentDiagnosticsLog.logPlayerClosed(
+                        reason = "torrent_failure:${torrentState.errorType?.name ?: "UNKNOWN"}",
+                        detail = "peers=${torrentState.peers} dht=${torrentState.dhtNodes} trk=${torrentState.trackersWorking}/${torrentState.trackersTotal}",
+                    )
                     viewModel.onPlayerError(errorInfo)
                 }
             }
@@ -606,7 +651,14 @@ private fun PlayerSessionScreen(
         }
     }
 
-    fun saveAndExitTo(action: () -> Unit) {
+    fun saveAndExitTo(
+        action: () -> Unit,
+        closeReason: String = "user_back",
+    ) {
+        if (isTorrentSource && !loggedPlayerCloseReason) {
+            loggedPlayerCloseReason = true
+            TorrentDiagnosticsLog.logPlayerClosed(closeReason)
+        }
         persistCurrentProgress(force = true)
         exoPlayer.stop()
         torrentCoordinator?.stop()
@@ -614,7 +666,7 @@ private fun PlayerSessionScreen(
     }
 
     fun saveAndExit() {
-        saveAndExitTo(onExit)
+        saveAndExitTo(onExit, closeReason = "user_back")
     }
 
     fun triggerControlsVisible() {
@@ -840,6 +892,9 @@ private fun PlayerSessionScreen(
     // primero ExoPlayer (cierra TorrentDataSource) y luego detenga el motor torrent.
     DisposableEffect(torrentCoordinator) {
         onDispose {
+            if (isTorrentSource && !loggedPlayerCloseReason) {
+                TorrentDiagnosticsLog.logPlayerClosed("screen_disposed")
+            }
             torrentCoordinator?.stop()
         }
     }
@@ -999,8 +1054,12 @@ private fun PlayerSessionScreen(
                     errorInfo.technicalDetails ?: errorInfo.errorCodeName,
                 )
                 if (isTorrentSource) {
+                    TorrentDiagnosticsLog.logPlayerClosed(
+                        reason = "player_error:${errorInfo.errorCodeName ?: error.errorCode}",
+                        detail = errorInfo.technicalDetails.orEmpty().take(90),
+                    )
                     exoPlayer.stop()
-                    torrentCoordinator?.stop()
+                    torrentCoordinator?.stop(deleteDataOverride = false)
                 }
                 viewModel.onPlayerError(errorInfo)
                 controlsVisible = false
@@ -1419,9 +1478,21 @@ private fun PlayerSessionScreen(
         ) {
             // Indicador genérico centrado solo cuando no hay descarga de piezas torrent activa
             val isReadyTorrent = torrentState.status == TorrentEngineStatus.READY
+            val showMidPlaybackTorrentRecovery =
+                !isBlockingOverlay && isReadyTorrent && (torrentState.isNetworkLost || torrentState.isMidPlaybackBuffering)
             val showCompactTorrentDownloading =
-                !isBlockingOverlay && isReadyTorrent && torrentState.isSeekingBuffer
-            if (!isBlockingOverlay && !showCompactTorrentDownloading && uiState.isBuffering) {
+                !isBlockingOverlay && isReadyTorrent && torrentState.isSeekingBuffer && !showMidPlaybackTorrentRecovery
+            if (showMidPlaybackTorrentRecovery) {
+                TorrentMidPlaybackRecoveryOverlay(
+                    isNetworkLost = torrentState.isNetworkLost,
+                    peers = torrentState.peers,
+                    dhtNodes = torrentState.dhtNodes,
+                    trackersWorking = torrentState.trackersWorking,
+                    trackersTotal = torrentState.trackersTotal,
+                    downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else if (!isBlockingOverlay && !showCompactTorrentDownloading && uiState.isBuffering) {
                 BufferingOverlay(
                     modifier = Modifier.align(Alignment.Center),
                 )
@@ -1663,61 +1734,120 @@ private fun PlayerSessionScreen(
 
         // Overlays de estado del motor de torrents (antes de iniciar video)
         if (isTorrentPrePlaybackOverlay) {
-            when (torrentState.status) {
-                TorrentEngineStatus.IDLE,
-                TorrentEngineStatus.CHECKING_RESOURCES,
-                -> {
-                    TorrentStatusOverlay(
-                        statusLabel = stringResource(R.string.torrent_status_checking),
-                        title = uiState.title,
-                        peers = 0,
-                        downloadRateBytesPerSec = 0L,
-                        bufferProgressPercent = null,
-                        onCancel = { saveAndExit() },
-                    )
-                }
+            val isOffline = torrentState.isNetworkLost || torrentState.phase == TorrentPlaybackPhase.NETWORK_LOST
+            val countdownLabel = if (!isOffline && torrentState.searchGraceRemainingSec > 0) {
+                stringResource(R.string.torrent_status_countdown, torrentState.searchGraceRemainingSec)
+            } else {
+                null
+            }
+            val isSearchingPeersWindow = !isOffline && (
+                torrentState.phase == TorrentPlaybackPhase.SEARCHING_PEERS ||
+                    (torrentState.peers == 0 && torrentState.searchGraceRemainingSec > 0)
+                )
 
-                TorrentEngineStatus.CONNECTING -> {
-                    TorrentStatusOverlay(
-                        statusLabel = stringResource(R.string.torrent_status_connecting),
-                        title = torrentState.title ?: uiState.title,
-                        peers = torrentState.peers,
-                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
-                        bufferProgressPercent = null,
-                        onCancel = { saveAndExit() },
-                    )
-                }
+            if (isOffline) {
+                TorrentStatusOverlay(
+                    statusLabel = stringResource(R.string.torrent_status_no_connection),
+                    secondaryLabel = stringResource(R.string.torrent_status_no_connection_subtitle),
+                    title = torrentState.title ?: uiState.title,
+                    peers = torrentState.peers,
+                    downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                    bufferProgressPercent = null,
+                    isNetworkLost = true,
+                    dhtNodes = torrentState.dhtNodes,
+                    trackersWorking = torrentState.trackersWorking,
+                    trackersTotal = torrentState.trackersTotal,
+                    onCancel = { saveAndExit() },
+                )
+            } else if (isSearchingPeersWindow) {
+                TorrentStatusOverlay(
+                    statusLabel = stringResource(
+                        R.string.torrent_status_searching_peers_detail,
+                        torrentState.dhtNodes,
+                        torrentState.trackersWorking,
+                        torrentState.trackersTotal,
+                    ),
+                    secondaryLabel = countdownLabel,
+                    title = torrentState.title ?: uiState.title,
+                    peers = torrentState.peers,
+                    downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                    bufferProgressPercent = null,
+                    dhtNodes = torrentState.dhtNodes,
+                    trackersWorking = torrentState.trackersWorking,
+                    trackersTotal = torrentState.trackersTotal,
+                    onCancel = { saveAndExit() },
+                )
+            } else {
+                when (torrentState.status) {
+                    TorrentEngineStatus.IDLE,
+                    TorrentEngineStatus.CHECKING_RESOURCES,
+                    -> {
+                        TorrentStatusOverlay(
+                            statusLabel = stringResource(R.string.torrent_status_checking),
+                            title = uiState.title,
+                            peers = 0,
+                            downloadRateBytesPerSec = 0L,
+                            bufferProgressPercent = null,
+                            onCancel = { saveAndExit() },
+                        )
+                    }
 
-                TorrentEngineStatus.DOWNLOADING_METADATA -> {
-                    TorrentStatusOverlay(
-                        statusLabel = stringResource(R.string.torrent_status_metadata),
-                        title = torrentState.title ?: uiState.title,
-                        peers = torrentState.peers,
-                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
-                        bufferProgressPercent = null,
-                        onCancel = { saveAndExit() },
-                    )
-                }
+                    TorrentEngineStatus.CONNECTING -> {
+                        TorrentStatusOverlay(
+                            statusLabel = stringResource(
+                                R.string.torrent_status_connecting_dht,
+                                torrentState.dhtNodes,
+                            ),
+                            secondaryLabel = countdownLabel,
+                            title = torrentState.title ?: uiState.title,
+                            peers = torrentState.peers,
+                            downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                            bufferProgressPercent = null,
+                            dhtNodes = torrentState.dhtNodes,
+                            trackersWorking = torrentState.trackersWorking,
+                            trackersTotal = torrentState.trackersTotal,
+                            onCancel = { saveAndExit() },
+                        )
+                    }
 
-                TorrentEngineStatus.BUFFERING -> {
-                    TorrentStatusOverlay(
-                        statusLabel = stringResource(R.string.torrent_status_downloading_to_play),
-                        title = uiState.title.ifBlank { torrentState.selectedFileName.orEmpty() },
-                        peers = torrentState.peers,
-                        downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
-                        bufferProgressPercent = torrentState.bufferedPercent,
-                        onCancel = { saveAndExit() },
-                        isSlowDownload = torrentState.isSlowDownloadWarning,
-                        onKeepWaiting = { torrentCoordinator?.dismissSlowDownloadWarning() },
-                        onChooseAnotherSource = onChooseAnotherSource?.let { chooseAnother ->
-                            { saveAndExitTo(chooseAnother) }
-                        },
-                    )
-                }
+                    TorrentEngineStatus.DOWNLOADING_METADATA -> {
+                        TorrentStatusOverlay(
+                            statusLabel = stringResource(R.string.torrent_status_metadata),
+                            secondaryLabel = countdownLabel,
+                            title = torrentState.title ?: uiState.title,
+                            peers = torrentState.peers,
+                            downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                            bufferProgressPercent = null,
+                            dhtNodes = torrentState.dhtNodes,
+                            trackersWorking = torrentState.trackersWorking,
+                            trackersTotal = torrentState.trackersTotal,
+                            onCancel = { saveAndExit() },
+                        )
+                    }
 
-                TorrentEngineStatus.READY,
-                TorrentEngineStatus.ERROR,
-                -> Unit
+                    TorrentEngineStatus.BUFFERING -> {
+                        TorrentStatusOverlay(
+                            statusLabel = stringResource(R.string.torrent_status_downloading_to_play),
+                            title = uiState.title.ifBlank { torrentState.selectedFileName.orEmpty() },
+                            peers = torrentState.peers,
+                            downloadRateBytesPerSec = torrentState.downloadSpeedBytesPerSec,
+                            bufferProgressPercent = torrentState.bufferedPercent,
+                            onCancel = { saveAndExit() },
+                            isSlowDownload = torrentState.isSlowDownloadWarning,
+                            onKeepWaiting = { torrentCoordinator?.dismissSlowDownloadWarning() },
+                            onChooseAnotherSource = onChooseAnotherSource?.let { chooseAnother ->
+                                { saveAndExitTo(chooseAnother, closeReason = "choose_another_source") }
+                            },
+                            dhtNodes = torrentState.dhtNodes,
+                            trackersWorking = torrentState.trackersWorking,
+                            trackersTotal = torrentState.trackersTotal,
+                        )
+                    }
+
+                    TorrentEngineStatus.READY,
+                    TorrentEngineStatus.ERROR,
+                    -> Unit
+                }
             }
         }
 
@@ -1759,22 +1889,32 @@ private fun PlayerSessionScreen(
             )
         }
 
-        // Overlay de error recuperable con detalles técnicos sanitizados y foco adaptativo
+        // Overlay de error recuperable con detalles técnicos sanitizados, registro torrent y foco adaptativo
         val errorMessage = uiState.errorMessage
         if (errorMessage != null) {
+            val recentTorrentLogs = remember(isTorrentSource, errorMessage, uiState.errorInfo) {
+                if (isTorrentSource) TorrentDiagnosticsLog.readLastLines(25) else emptyList()
+            }
             PlayerErrorOverlay(
                 message = errorMessage,
                 technicalDetails = uiState.errorInfo?.technicalDetails,
                 canRetry = uiState.errorInfo?.canRetry ?: true,
                 isLiveChannel = uiState.isLiveChannel,
                 channelTitle = if (uiState.isLiveChannel) uiState.title else null,
+                showLogToggle = isTorrentSource,
+                diagnosticLogLines = recentTorrentLogs,
                 onRetry = {
                     BreadcrumbLogger.log("playback_retry_requested", "attemptId=$activeAttemptId")
+                    if (isTorrentSource) {
+                        TorrentDiagnosticsLog.logEvent("PLAYER", "user_retry_clean attempt=$activeAttemptId")
+                    }
                     exoPlayer.stop()
-                    torrentCoordinator?.stop()
+                    // En Reintentar conservar piezas ya descargadas; retryClean eliminará y re-añadirá el handle.
+                    torrentCoordinator?.stop(deleteDataOverride = false)
                     audioDiagnosticsListener.resetForNewStream()
                     videoDiagnosticsListener.resetForNewStream()
                     torrentMediaAttached = false
+                    pausedByTorrentRecovery = false
                     showTorrentWifiOnlyDialog = false
                     viewModel.clearError()
                     torrentRetryTick++
@@ -1785,7 +1925,7 @@ private fun PlayerSessionScreen(
                     null
                 },
                 onChooseAnotherSource = onChooseAnotherSource?.let { chooseAnother ->
-                    { saveAndExitTo(chooseAnother) }
+                    { saveAndExitTo(chooseAnother, closeReason = "choose_another_source") }
                 },
                 onBack = { saveAndExit() },
             )
